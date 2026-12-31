@@ -1,4 +1,5 @@
 import { api, esc, toast } from './ui.js';
+import { sensitive } from './ai-input.js';
 
 function popup(name, title, html) {
   const dialog = document.createElement('dialog');
@@ -173,15 +174,18 @@ export function openAI(onApply) {
   const submit = dialog.querySelector('#suggest');
   const warning = dialog.querySelector('[role=alert]');
   const preview = dialog.querySelector('#suggestions');
-  input.oninput = () => { warning.hidden = preview.hidden = true; };
+  function resetPreview() {
+    warning.hidden = preview.hidden = true;
+    preview.replaceChildren();
+  }
+  input.oninput = resetPreview;
   submit.onclick = async () => {
     input.disabled = submit.disabled = true;
-    warning.hidden = preview.hidden = true;
+    resetPreview();
     try {
       const description = input.value;
       if (!description.trim() || description.length > 1000) throw new Error('请输入 1 至 1000 字的普通描述。');
-      const compact = description.normalize('NFKC').replace(/[\s().-]/g, '');
-      if (/\d{11}|身份证|证件号|手机号|联系电话|人脸|签名|data:|base64|https?:|[<>]/i.test(compact)) {
+      if (sensitive(description)) {
         throw new Error('请勿提供证件、电话、签名、人脸或图片。');
       }
       const { fields, missing } = await api('ai', { description });

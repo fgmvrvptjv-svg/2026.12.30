@@ -1,7 +1,8 @@
 import qrcode from 'qrcode-generator';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
-import { ApiError } from './validation.js';
+import { ApiError, validMoney } from './validation.js';
+import { sensitive, validDate } from '../public/ai-input.js';
 
 const imageSize = 1024 * 1024;
 const imagePixels = 8_000_000;
@@ -70,22 +71,14 @@ export async function qrDataURL(url) {
   return 'data:image/png;base64,' + PNG.sync.write(png).toString('base64');
 }
 
-function sensitive(text) {
-  const compact = text.normalize('NFKC').replace(/[\s().-]/g, '');
-  return /\d{11}|身份证|证件号|手机号|联系电话|人脸|签名|data:|base64|https?:|[<>]/i.test(compact);
-}
-
 const fields = { title: 80, amount: 13, startDate: 10, endDate: 10, terms: 10000, notes: 2000 };
 
 function validField(key, text) {
   if (!Object.hasOwn(fields, key) || typeof text !== 'string' ||
-      !text.trim() || text.length > fields[key] || sensitive(text)) return false;
-  if (key === 'amount') return /^(0|[1-9]\d{0,9})(\.\d{1,2})?$/.test(text) && Number(text) > 0;
-  if (key.endsWith('Date')) {
-    return /^[1-9]\d{3}-\d{2}-\d{2}$/.test(text)
-      && Number.isFinite(Date.parse(text)) && new Date(text).toISOString().startsWith(text);
-  }
-  return true;
+      !text.trim() || text.length > fields[key]) return false;
+  if (key === 'amount') return validMoney(text);
+  if (key.endsWith('Date')) return validDate(text);
+  return !sensitive(text);
 }
 
 function validateSuggestions(value) {
@@ -119,17 +112,26 @@ export async function aiSuggest(body, mode = 'off', timeoutMs = 8000) {
   if (!provider) throw new ApiError(503, 'AI_OFF', 'AI 服务待接入，请继续手动填写。');
 
   const controller = new AbortController();
+  const expires = performance.now() + timeoutMs;
+  const timeout = new ApiError(504, 'AI_TIMEOUT', '生成超时，请重试或手动填写。');
   let timer;
   try {
     const deadline = new Promise((_, reject) => {
       timer = setTimeout(() => {
+        // 中止监听器可同步拒绝或返回备用候选，须先确定本次超时结果。
+        reject(timeout);
         controller.abort();
-        reject(new ApiError(504, 'AI_TIMEOUT', '生成超时，请重试或手动填写。'));
       }, timeoutMs);
     });
     const candidate = await Promise.race([provider({ description: body.description }, controller.signal), deadline]);
+    if (performance.now() >= expires) throw timeout;
     return validateSuggestions(candidate);
   } catch (err) {
+    // 提供方占用事件循环时，定时器可能比实际截止点更晚执行。
+    if (err === timeout || controller.signal.aborted || performance.now() >= expires) {
+      controller.abort();
+      throw timeout;
+    }
     if (err instanceof ApiError) throw err;
     throw new ApiError(502, 'AI_FAILED', '生成失败，请重试或手动填写。');
   } finally {

@@ -1,7 +1,7 @@
-import { $, app, api, bind, esc, icon, screen, time, toast, unavailable, warn } from './ui.js';
+import { $, app, api, bind, esc, icon, screen, time, unavailable, warn } from './ui.js';
 import { paper, renderInk, badge, statusText, jump } from './paper.js';
 import { showQR } from './extras.js';
-import { start } from './owner.js';
+import { start, syncIssued } from './owner.js';
 
 export async function library() {
   app.innerHTML = '<p id="loading">正在读取合同…</p>';
@@ -9,6 +9,7 @@ export async function library() {
   let contracts;
   try {
     ({ contracts } = await api('contracts'));
+    syncIssued(contracts);
   } catch (error) {
     if (marker.isConnected) unavailable(error.message);
     return;
@@ -60,29 +61,44 @@ function share(c) {
 }
 function sharing(c) {
   const hint = $('#shareHint');
+  const initial = hint.textContent;
+  let latest = 0;
+  // 所有分享操作共用当前合同的一个状态区，旧请求不能覆盖新操作。
+  function feedback(message) {
+    const action = ++latest;
+    hint.textContent = message;
+    return result => {
+      if (action === latest && hint.isConnected) hint.textContent = result;
+    };
+  }
   bind('copy', async () => {
+    const report = feedback('正在复制签署链接…');
     const link = $('#link');
     link.select();
     try {
       if (navigator.clipboard) await navigator.clipboard.writeText(c.url);
       else if (!document.execCommand('copy')) throw new Error();
-      toast('已复制专用链接，尚未发送');
-    } catch { hint.textContent = '自动复制不可用，请手动复制选中的签署链接。'; }
+      report('已复制专用链接，尚未发送。' + (c.lan ? '限同一局域网使用。' : '仅限本机使用。'));
+    } catch { report('自动复制不可用，请手动复制选中的签署链接。'); }
   });
-  bind('qr', () => showQR(c.url));
+  bind('qr', () => {
+    feedback(initial);
+    showQR(c.url);
+  });
   bind('wechat', async () => {
     if (!c.lan) {
-      hint.textContent = '当前仅本机可访问，无法发送至手机。请复制链接，在本机隐私窗口打开。';
+      feedback('当前仅本机可访问，无法发送至手机。请复制链接，在本机隐私窗口打开。');
       return;
     }
     const data = { title:'合签 · 乙方签署邀请', url:c.url };
-    hint.textContent = '请选择微信和好友，确认分享乙方专用链接。分享不代表送达。';
+    const report = feedback('请选择微信和好友，确认分享乙方专用链接。分享不代表送达。');
     try {
       if (!navigator.share || (navigator.canShare && !navigator.canShare(data))) throw new Error();
       await navigator.share(data);
+      report('系统分享已结束，是否送达请与乙方确认。');
     } catch (error) {
-      hint.textContent = error.name === 'AbortError' ? '已取消分享。' :
-        '当前环境无法直接分享。请点「复制签署链接」，粘贴给同一局域网的微信好友，不要转发甲方页面。';
+      report(error.name === 'AbortError' ? '已取消分享。' :
+        '当前环境无法直接分享。请点「复制签署链接」，粘贴给同一局域网的微信好友，不要转发甲方页面。');
     }
   });
 }
@@ -139,6 +155,7 @@ export async function detail(id) {
   const marker = $('#loading');
   try {
     const c = await api('contracts/' + encodeURIComponent(id));
+    syncIssued([c]);
     if (marker.isConnected) result(c);
   } catch (error) {
     if (marker.isConnected) unavailable(error.message);

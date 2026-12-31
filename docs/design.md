@@ -36,7 +36,7 @@
 
 |方法与路径|输入|返回/校验|
 |---|---|---|
-|POST /api/draft|draftId、identity、requireFace、可选 previousId|编号、版本、草稿 ID、核验模式与状态。修订仅限本人已发版本|
+|POST /api/draft|draftId、identity、requireFace、可选 previousId|编号、版本、草稿 ID、预留的版本 ID（contractId）、核验模式与状态。修订仅限本人已发版本|
 |POST /api/verify|draftId、outcome|甲方通过后返回 verified；重新核验先清旧凭据|
 |POST /api/preview|draftId、content|重新校验甲方核验与全部内容并返回 previewId|
 |POST /api/issue|draftId、previewId、signature|甲方已签版本和邀请。相同提交按原版本返回|
@@ -51,6 +51,7 @@
 
 ## 持久化、升级与归档
 
+- 甲方发送签字保存请求后，发起页将结果未明的条目与可编辑草稿分开。可按原请求重试，或查询签发结果。合同库、详情和成功回执按本人合同的版本 ID 清理已签发草稿，同名合同和其他修订不受影响。请求结束后查询确认未发才恢复编辑和原笔迹。复制与系统分享共用当前邀请的反馈区，只接收本页最近一次操作的回执。
 - `hq_versions` 按甲方和草稿 ID 唯一，另设编号与版本联合唯一。保存身份脱敏值、内部资料摘要、开关、甲方核验与签署时刻、预览标识、邀请和签字。`hq_documents` 按版本保存合同快照与原图。已发版本拒绝后续编辑。
 - `hq_prepared` 按合同与乙方身份暂存已确认的手写提交。`hq_completed` 以合同版本为主键保存唯一最终记录和乙方归档关联。签署事务成功后清除本合同的暂存。重复提交、丢失回执和两方并发重试都复用已存结果。
 - 启动以 `CREATE TABLE IF NOT EXISTS` 增量建表，旧 `contracts / signatures / verifications` 保持原样。旧发起人仍可凭原浏览器的 `esign_owner` cookie 查看历史记录，原有效链接可只读查看。保留旧 ID、版本、原文、联系人和历史状态。旧待签需在新版重新发起；旧版无持久乙方身份，不能据姓名归入新库，不补造签字或核验。
