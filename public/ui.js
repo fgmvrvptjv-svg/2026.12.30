@@ -40,7 +40,9 @@ export async function api(path, body, token) {
   } catch {
     throw new Error('连接本地服务失败，请检查服务状态后重试。');
   }
-  if (!response.ok) throw Object.assign(new Error(data.error), { code: data.code });
+  if (!response.ok) throw Object.assign(new Error(data.error), {
+    code: data.code, identityVersion: data.identityVersion,
+  });
   return data;
 }
 

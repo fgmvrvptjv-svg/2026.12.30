@@ -60,7 +60,10 @@ function money(value, label, zeroAllowed = false) {
 }
 
 export function validateDraft(body) {
-  allowFields(body, ['draftId', 'identity', 'requireFace', 'previousId']);
+  allowFields(body, ['draftId', 'identity', 'requireFace', 'previousId', 'identityVersion']);
+  if (body.identityVersion !== undefined) {
+    check(Number.isSafeInteger(body.identityVersion) && body.identityVersion > 0, '甲方资料版本无效，请重新核对。');
+  }
   check(typeof body.draftId === 'string' && /^[\w-]{8,80}$/.test(body.draftId), '请重新建立草稿。');
   check(typeof body.requireFace === 'boolean', '请选择是否要求双方人脸核验。');
   if (body.previousId != null) text(body.previousId, '原合同编号', 80);

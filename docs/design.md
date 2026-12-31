@@ -23,6 +23,13 @@
 5. 乙方用专用邀请阅读，确认后在正文填写本人资料，核对，手写并确认。提交时先暂存本人的资料版本与笔迹，得到本次提交标识。开启核验时在此之后才执行乙方模拟核验。失败保留待完成状态，不写最终结果。本人资料修改需重新手写，变更后的暂存会替代该身份的上次暂存。
 6. 完成时在一次事务中写入唯一结果与乙方身份关联，沿甲方版本行和乙方完成行查询各自合同库，状态为 `signed`。甲方待签页每 2.5 秒查状态。已签记录不因任何临时凭据过期而回退。未签过期为 `expired`。邀请过期后无论是否已签都不能再凭邀请访问，归档仍可从合同库查阅。
 
+## 甲方资料版本
+
+- `version` 表示合同系列内的 V1、V2 等版本。`identityVersion` 只在本人这一份草稿内排序。甲方每次修改姓名、手机号、证件号或核验开关后，下一次提交分配更大的正整数。提交时复制表单值，证件号末尾的 x 统一为 X。未改动时重试复用原序号。
+- 服务端在 SQLite 写事务内比较序号。较早请求不能回写，同号只有完整身份摘要与核验选项都相同时才可重试。允许新资料先到，较大序号生效时清掉旧核验和预览标识。核验、预览、签发及未签发状态的回执核对均检查资料版本。
+- 起草实时预览和全文预览使用服务端返回的脱敏 `partyA` 和核验选项。页面先核对资料版本及可见字段，服务端使用全部身份字段计算的摘要判别被遮挡位的变化。签发成功后锁定版本行，邀请、双方完成页与合同库使用同一份资料。
+- `409 IDENTITY_CHANGED` 附带当前 `identityVersion`，不返回完整资料。活动页面保留本地输入及合同内容，退回甲方信息页提示重新核对，废弃旧笔迹和核验。下一次由本人确认保存后再预览、签字，开启核验时先重新核验。单纯预览标识失效且资料未变时仍按原流程保留笔迹。
+
 ## 合同内容与手写
 
 - `content` 包含 `type, title, amount, startDate, endDate, terms, notes, images`。通用合同为 `general`。`lease` 额外要求 `address, period, deposit`，`amount` 表示整个周期租金。月、季度、年度仅允许 `month, quarter, year`。切换清空旧金额，要求重新输入；不做换算，押金、租期、自写条款不变。
@@ -36,11 +43,11 @@
 
 |方法与路径|输入|返回/校验|
 |---|---|---|
-|POST /api/draft|draftId、identity、requireFace、可选 previousId|编号、版本、草稿 ID、预留的版本 ID（contractId）、核验模式与状态。修订仅限本人已发版本|
-|POST /api/verify|draftId、outcome|甲方通过后返回 verified；重新核验先清旧凭据|
-|POST /api/preview|draftId、content|重新校验甲方核验与全部内容并返回 previewId|
-|POST /api/issue|draftId、previewId、signature|甲方已签版本和邀请。相同提交按原版本返回|
-|POST /api/issue/resolve|draftId、previewId|甲方核对未收到回执的签发。返回 issued 和 contractId。若尚未签发，在同一事务内废弃本次预览标识|
+|POST /api/draft|draftId、identityVersion、identity、requireFace、可选 previousId|编号、版本、草稿及预留合同 ID、资料版本、脱敏 partyA、核验开关及状态。修订仅限本人已发版本|
+|POST /api/verify|draftId、identityVersion、outcome|先核对资料版本再清旧凭据。甲方通过后返回 verified|
+|POST /api/preview|draftId、identityVersion、content|重新校验甲方核验与全部内容，返回草稿资料快照和 previewId|
+|POST /api/issue|draftId、identityVersion、previewId、signature|甲方已签版本和邀请。相同提交按原版本返回|
+|POST /api/issue/resolve|draftId、identityVersion、previewId|甲方核对未收到回执的签发。返回 issued 和 contractId。若尚未签发且资料版本匹配，在同一事务内废弃本次预览标识|
 |GET /api/sign|邀请|只读版本，不返回邀请管理信息|
 |POST /api/sign/prepare|identity、signature|preparedId，绑定本版本及当前乙方，不能指定甲方字段|
 |POST /api/sign/finish|preparedId、开启时传 outcome|乙方核验和唯一归档，相同请求重试返回已存结果|
@@ -52,6 +59,7 @@
 
 ## 持久化、升级与归档
 
+- 启动时在事务中检查 `hq_versions.identity_version`，缺失时仅加这一列，旧记录默认为 0。旧 HTTP 客户端省略版本仅兼容初建和相同资料重试，不允许无序号变更资料。旧版进程内同步接口可按调用顺序更新版本 0 的未发资料。进入正版本后不能降级。已签发记录不因升级改写。
 - 甲方保存时，发起页将结果未明的条目与可编辑草稿分开。仍在发送时查库只能确认已发，空列表不能解锁。15 秒超时或回执丢失后，可原样重试或主动查询签发结果。此时查询会阻止未到达的旧请求继续生效。
 - 签发和主动核对分别使用 SQLite 写事务，按甲方和草稿 ID 定位。签发先提交则原件保持锁定，核对先提交则清空匹配的预览标识。重复核对已清空的标识仍可恢复。若核对发现尚未签发但标识已被另一预览替换，返回 `409 PREVIEW_CHANGED`，保留服务端的新预览。原标识失效的草稿可恢复原文与笔迹，重新核对全文取得新标识后才能签发。网络失败时继续锁定。
 - 合同库、详情和成功回执按本人合同版本 ID 清理已发草稿。读取列表前记录待确认版本，缺少时在当前页面继续查询，间隔从 1 秒逐渐增加到 2.5 秒。保留当前角色、搜索词和筛选值，离开后停止。查询列表没有撤销签发的作用。

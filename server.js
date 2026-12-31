@@ -77,7 +77,7 @@ async function api(req, res, path, store, aiMode, lanHost) {
   if (req.method !== 'POST') throw new ApiError(405, 'METHOD', '不支持该操作。');
   const body = await readJson(req);
   switch (path) {
-    case '/api/draft': return send(store.draft(actor, body));
+    case '/api/draft': return send(store.draft(actor, body, { allowLegacyEdit: false }));
     case '/api/verify': return send(store.verifyA(actor, body));
     case '/api/preview': return send(store.preview(actor, body));
     case '/api/issue/resolve': return send(store.resolveIssue(actor, body));
@@ -138,7 +138,9 @@ export function createApp({
       if (req.method !== 'GET' && req.method !== 'HEAD') throw missing();
       await serveAsset(path, res);
     } catch (error) {
-      if (error instanceof ApiError) json(res, error.status, { code: error.code, error: error.message });
+      if (error instanceof ApiError) json(res, error.status, {
+        code: error.code, error: error.message, identityVersion: error.identityVersion,
+      });
       else json(res, 500, { code: 'INTERNAL', error: '本地服务暂时不可用，请稍后再试。' });
     }
   });

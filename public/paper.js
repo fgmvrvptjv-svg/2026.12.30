@@ -16,8 +16,17 @@ function money(amount) {
 export function rentClause(d) {
   return `${periods[d.period]?.[1] || '租金'}为人民币 ${money(d.amount)} 元，押金为人民币 ${money(d.deposit)} 元。`;
 }
+function mask(value) {
+  return value ? value.slice(0,3) + '*'.repeat(Math.max(0,value.length-7)) + value.slice(-4) : '';
+}
+
+// 页面只比对可见部分，完整资料（含被遮挡位）由服务端按资料版本核对。
+export function matchesParty(person, saved) {
+  return saved?.name === person.name && saved.phone === mask(person.phone) &&
+    saved.idCard === mask(person.idCard.toUpperCase());
+}
+
 function identity(label, person) {
-  const mask = value => value ? value.slice(0,3) + '*'.repeat(Math.max(0,value.length-7)) + value.slice(-4) : '';
   return `<div class="party"><b>${label}</b><div>${person ? `${esc(person.name)}
     <small>手机号　${esc(mask(person.phone))}${person.idCard ? '<br>身份证号　' + esc(mask(person.idCard)) : ''}</small>` : '待乙方填写'}</div></div>`;
 }
