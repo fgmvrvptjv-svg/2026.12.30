@@ -1,188 +1,325 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { createApp } from '../server.js';
+import { PNG } from 'pngjs';
+import { newToken, openStore } from '../server/contracts.js';
+import { faceProvider } from '../server/face.js';
 
-const draft = {
-  title: '虚构样例设计协议', partyA: '测试甲方', contact: '示例甲', phone: '10000000001',
-  amount: '100.20', startDate: '2027-01-01', endDate: '2027-12-31',
-  terms: '第一条 样例交付。\n第二条 仅用于测试。', requireFace: false,
+const a = newToken();
+const b = newToken();
+const third = newToken();
+const alice = { name: '虚构甲', phone: '1' + '0'.repeat(9) + '1', idCard: '0'.repeat(16) + '1x' };
+const bob = { name: '虚构乙', phone: '1' + '0'.repeat(9) + '2', idCard: '0'.repeat(16) + '22' };
+const signature = [[[0, 0.3], [0.5, 0.5], [1, 0.8]]];
+const submission = { identity: bob, signature };
+const general = {
+  type: 'general', title: '演示协议', startDate: '2027-01-01', endDate: '2027-12-31',
+  terms: '第一条  交付蓝色样稿。\n第二条  仅限演示。', notes: '虚构备注', amount: '100.10', images: [],
 };
-const submission = {
-  partyB: '示例乙', phone: '10000000002', signature: [[[0, 0.3], [0.5, 0.5], [1, 0.8]]],
+const lease = {
+  ...general, type: 'lease', title: '房屋租赁合同', period: 'month', amount: '3500',
+  deposit: '3500', address: '虚构示范路 1 号',
 };
-const contracts = '/api/contracts';
-const sign = '/api/sign';
-const verify = '/api/sign/verify';
+const draftBody = overrides => ({ draftId: randomUUID(), identity: alice, requireFace: false, ...overrides });
 
-async function launch(t, options = {}) {
-  const app = createApp({ dbPath: ':memory:', faceMode: 'mock', linkTtlSeconds: 604800, ...options });
-  app.listen(0, '127.0.0.1');
-  await once(app, 'listening');
-  const base = 'http://127.0.0.1:' + app.address().port;
-  const stop = () => app.listening && new Promise(resolve => app.close(resolve));
-  t.after(stop);
-  // 每个调用方单独保存服务端分配的会话，模拟独立浏览器。
-  function browser(cookies = new Map()) {
-    return async (path, { token, body, status = 200, code } = {}) => {
-      const headers = { cookie: [...cookies.values()].join('; ') };
-      if (token) headers.authorization = 'Bearer ' + token;
-      if (body) headers['content-type'] = 'application/json';
-      const res = await fetch(base + path, {
-        method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body),
-      });
-      const cookie = res.headers.get('set-cookie');
-      if (cookie) {
-        assert.match(cookie, /HttpOnly; SameSite=Strict/);
-        cookies.set(cookie.split('=')[0], cookie.split(';')[0]);
-      }
-      const result = await res.json();
-      assert.equal(res.status, status, path + ' ' + (result.error ?? ''));
-      if (code) assert.equal(result.code, code);
-      return result;
-    };
-  }
-  return { browser, stop };
-}
-
-test('未开启核验可直接签署，重试与并发提交只产生一条持久记录，重启后两方一致', async t => {
-  const data = join(import.meta.dirname, '..', 'data');
-  mkdirSync(data, { recursive: true });
-  const dir = mkdtempSync(join(data, 'test-'));
+function temporaryDb(t) {
+  const root = join(import.meta.dirname, '..', 'data');
+  mkdirSync(root, { recursive: true });
+  const dir = mkdtempSync(join(root, 'test-'));
   const dbPath = join(dir, 'test.sqlite');
-  const ownerCookies = new Map();
-  let server;
-  try {
-    server = await launch(t, { dbPath });
-    const owner = server.browser(ownerCookies);
-    const signer = server.browser();
-    const { token } = await owner(contracts, { body: draft, status: 201 });
-    const pending = await signer(sign, { token });
-    assert.equal(pending.status, 'pending');
-    assert.equal(pending.token, undefined);
-    await signer(verify, { token, body: { outcome: 'pass' }, status: 409, code: 'NOT_REQUIRED' });
-    const results = await Promise.all(Array.from({ length: 6 },
-      () => signer(sign, { token, body: submission })));
-    const signed = results[0];
-    assert.equal(signed.status, 'signed');
-    assert.equal(signed.result.verifiedAt, null);
-    assert.deepEqual(signed.result.signature, submission.signature);
-    for (const result of results) assert.deepEqual(result, signed);
-    assert.deepEqual(await signer(sign, { token, body: { ...submission, partyB: '另一个样例' } }), signed);
-    await server.stop();
-
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    const count = db.prepare('SELECT COUNT(*) AS n FROM signatures').get().n;
-    db.close();
-    assert.equal(count, 1);
-    server = await launch(t, { dbPath });
-    const listed = await server.browser(ownerCookies)(contracts);
-    assert.deepEqual(listed.contracts, [{ ...signed, token }]);
-    assert.deepEqual(await server.browser()(sign, { token }), signed);
-  } finally {
-    await server?.stop();
+  const stores = [];
+  t.after(() => {
+    for (const store of stores) store.close();
     if (existsSync(dbPath)) unlinkSync(dbPath);
     rmdirSync(dir);
-  }
-});
+  });
+  return { dbPath, stores };
+}
 
-test('发出后原版不变，重发生成独立版本与链接，甲乙会话互相隔离', async t => {
-  const { browser } = await launch(t);
-  const owner = browser();
-  const signer = browser();
-  const first = await owner(contracts, { body: draft, status: 201 });
-  const updated = { ...draft, previousId: first.id, terms: '修订后的样例', requireFace: true };
-  const second = await owner(contracts, { body: updated, status: 201 });
-  const third = await owner(contracts, { body: updated, status: 201 });
-  assert.deepEqual([first.version, second.version, third.version], [1, 2, 3]);
-  assert.equal(new Set([first.token, second.token, third.token]).size, 3);
-  assert.deepEqual((await owner(contracts)).contracts, [third, second, first]);
-  assert.deepEqual((await signer(contracts)).contracts, []);
-  await signer(contracts, { body: updated, status: 404, code: 'NOT_FOUND' });
-  for (const field of [{ terms: '其他内容' }, { requireFace: false }, { verified: true }, { id: first.id }]) {
-    await signer(sign, { token: second.token, body: { ...submission, ...field }, status: 400 });
-  }
-  assert.equal((await signer(sign, { token: first.token })).terms, draft.terms);
-  assert.equal((await signer(sign, { token: second.token })).terms, updated.terms);
-  assert.equal((await signer(sign, { token: second.token })).requireFace, true);
-  await signer(sign, { token: first.token, body: submission });
-  assert.equal((await signer(sign, { token: second.token })).status, 'pending');
-});
-
-test('拒绝缺项、无效日期与金额、空白笔迹、单击、超限或越界笔迹', async t => {
-  const { browser } = await launch(t);
-  const owner = browser();
-  const signer = browser();
-  for (const change of [{ partyA: '  ' }, { amount: '0' }, { amount: '1.234' },
-    { startDate: '2027-02-29' }, { endDate: '2026-01-01' }, { requireFace: null }]) {
-    await owner(contracts, { body: { ...draft, ...change }, status: 400, code: 'INVALID_INPUT' });
-  }
-  const { token } = await owner(contracts, { body: draft, status: 201 });
-  const invalid = [null, [], [[]], [[[0, 0]]], [[[0, 0], [0.01, 0]]], [[[0, 0], [-1, 1]]],
-    [[[0, 0], [null, 1]]], Array(129).fill(submission.signature[0]), [Array(8001).fill([0, 0])]];
-  for (const change of [{ partyB: '' }, { phone: '123' }, ...invalid.map(signature => ({ signature }))]) {
-    await signer(sign, { token, body: { ...submission, ...change }, status: 400, code: 'INVALID_INPUT' });
-  }
-  assert.equal((await signer(sign, { token })).result, null);
-});
-
-test('模拟核验按合同和乙方会话绑定，失败、取消、超时后必须重新核验', async t => {
+function launch(t, options = {}) {
   let clock = Date.now();
-  const { browser } = await launch(t, { now: () => clock });
-  const owner = browser();
-  const signer = browser();
-  const body = { ...draft, requireFace: true };
-  const { token } = await owner(contracts, { body, status: 201 });
-  const other = await owner(contracts, { body, status: 201 });
-  const deny = { token, body: submission, status: 403, code: 'FACE_REQUIRED' };
-  const pass = () => signer(verify, { token, body: { outcome: 'pass' } });
-  await signer(sign, deny);
-  for (const [outcome, code] of [['fail', 'FACE_FAILED'], ['cancel', 'FACE_CANCELLED'], ['timeout', 'FACE_TIMEOUT']]) {
-    await pass();
-    await signer(verify, { token, body: { outcome }, status: 422, code });
-    await signer(sign, deny);
-  }
-  await pass();
-  assert.equal((await signer(sign, { token })).verified, true);
-  await signer(sign, { ...deny, token: other.token });
-  await browser()(sign, deny);
-  clock += 300000;
-  await signer(sign, deny);
-  await pass();
-  const signed = await signer(sign, { token, body: submission });
-  assert.equal(signed.result.verifiedAt, new Date(clock).toISOString());
+  const store = openStore({
+    dbPath: ':memory:', now: () => clock, linkTtlSeconds: 604800,
+    provider: faceProvider('mock'), ...options,
+  });
+  let closed = false;
+  const close = () => {
+    if (!closed) store.close();
+    closed = true;
+  };
+  if (options.stores) options.stores.push({ close });
+  else t.after(close);
+  return { ...store, close, advance: ms => { clock += ms; } };
+}
+
+function preview(store, content = general, options = {}) {
+  const { draftId } = store.draft(a, draftBody(options));
+  if (options.requireFace) store.verifyA(a, { draftId, outcome: 'pass' });
+  const { previewId } = store.preview(a, { draftId, content });
+  return { draftId, previewId, signature };
+}
+
+function issue(store, ...args) {
+  return store.issue(a, preview(store, ...args));
+}
+
+function rejects(code, fn) {
+  assert.throws(fn, error => error.code === code && error.status >= 400);
+}
+
+test('R04/R05 · 两方回执丢失重试仅存一份，不同资料或笔迹明确提示本次未生效', t => {
+  const disk = temporaryDb(t);
+  let store = launch(t, disk);
+  const request = preview(store);
+  const issued = store.issue(a, request);
+  assert.deepEqual(store.issue(a, request), issued);
+  const alternate = [[[0, 1], [1, 1]]];
+  rejects('SIGNED_CONFLICT', () => store.issue(a, { ...request, signature: alternate }));
+  const { token } = issued;
+  assert.equal(store.read(token, b).token, undefined);
+  const prepared = store.prepare(token, b, submission);
+  assert.deepEqual(store.prepare(token, b, submission), prepared);
+  assert.equal(store.list(b).length, 0);
+  const signed = store.finish(token, b, prepared);
   assert.equal(signed.status, 'signed');
-  assert.deepEqual(await signer(sign, { token, body: submission }), signed);
-  await signer(verify, { token, body: { outcome: 'pass' }, status: 409, code: 'SIGNED' });
+  assert.equal(signed.partyA.verifiedAt, null);
+  assert.equal(signed.partyB.verifiedAt, null);
+  assert.deepEqual(signed.partyA.signature, signature);
+  assert.deepEqual(signed.partyB.signature, signature);
+  for (const participant of [alice, bob]) {
+    assert.ok(!JSON.stringify(signed).includes(participant.phone));
+    assert.ok(!JSON.stringify(signed).includes(participant.idCard.toUpperCase()));
+  }
+  store.close();
+  store = launch(t, disk);
+  for (let i = 0; i < 6; i++) assert.deepEqual(store.finish(token, b, prepared), signed);
+  assert.equal(store.issue(a, request).status, 'signed');
+  assert.deepEqual(store.detail(b, null, signed.id), signed);
+  assert.deepEqual(store.detail(a, null, signed.id), { ...signed, role: 'owner' });
+  assert.deepEqual(store.prepare(token, b, submission), prepared);
+  rejects('SIGNED_CONFLICT', () => store.prepare(token, b, { ...submission, signature: alternate }));
+  rejects('SIGNED_CONFLICT', () => store.prepare(token, b, { ...submission, identity: alice }));
+  rejects('SIGNED_CONFLICT', () => store.finish(token, third, prepared));
+  for (const actor of [a, b]) assert.equal(store.list(actor).length, 1);
+  assert.deepEqual(store.list(third), []);
+  rejects('NOT_FOUND', () => store.detail(third, null, signed.id));
 });
 
-test('未配置核验时拒绝通过及签署，不影响无需核验的合同', async t => {
-  const { browser } = await launch(t, { faceMode: 'off' });
-  const owner = browser();
-  const signer = browser();
-  const { token } = await owner(contracts, { body: { ...draft, requireFace: true }, status: 201 });
-  const denied = { token, status: 503, code: 'FACE_UNAVAILABLE' };
-  await signer(verify, { ...denied, body: { outcome: 'pass' } });
-  await signer(sign, { ...denied, body: submission });
-  const direct = await owner(contracts, { body: draft, status: 201 });
-  await signer(sign, { token: direct.token, body: submission });
+test('R03 · 租金周期与押金按版本锁定，两方合同库均跨重启保留附件、备注及笔迹', t => {
+  const disk = temporaryDb(t);
+  let store = launch(t, disk);
+  const image = new PNG({ width: 2, height: 2 });
+  image.data.fill(127);
+  const url = 'data:image/png;base64,' + PNG.sync.write(image).toString('base64');
+  const records = [];
+  for (const [period, amount] of [['month', '3500'], ['quarter', '10200'], ['year', '39000']]) {
+    const content = { ...lease, period, amount, notes: period + '\n备注', images: [url, url] };
+    const locked = issue(store, content, { previousId: records.at(-1)?.id });
+    assert.equal(locked.version, records.length + 1);
+    assert.deepEqual(store.read(locked.token, b).content, content);
+    const signed = store.finish(locked.token, b, store.prepare(locked.token, b, submission));
+    assert.deepEqual(signed.content, content);
+    records.push(locked);
+  }
+  assert.equal(new Set(records.map(item => item.number)).size, 1);
+  assert.equal(new Set(records.map(item => item.token)).size, 3);
+  const independent = issue(store);
+  assert.equal(independent.version, 1);
+  assert.notEqual(independent.number, records[0].number);
+  assert.equal(independent.content.period, undefined);
+  rejects('NOT_FOUND', () => store.draft(b, draftBody({ previousId: records[0].id })));
+  store.close();
+  store = launch(t, disk);
+  assert.equal(store.list(a).length, 4);
+  assert.equal(store.list(b).length, 3);
+  for (const item of records) {
+    for (const actor of [a, b]) {
+      const details = store.detail(actor, null, item.id);
+      assert.deepEqual(details.content, item.content);
+      assert.deepEqual(details.partyA.signature, signature);
+      assert.deepEqual(details.partyB.signature, signature);
+    }
+  }
 });
 
-test('失效链接拒绝读取，过期后不可阅读、核验、签署，甲方保留记录', async t => {
-  let clock = Date.now();
-  const { browser } = await launch(t, { linkTtlSeconds: 1, now: () => clock });
-  const owner = browser();
-  const signer = browser();
-  const { token } = await owner(contracts, { body: draft, status: 201 });
-  await signer(sign, { status: 404, code: 'INVALID_LINK' });
-  await signer(sign, { token: 'invalid', status: 404, code: 'INVALID_LINK' });
-  clock += 1000;
-  const expired = { token, status: 410, code: 'LINK_EXPIRED' };
-  await signer(sign, expired);
-  await signer(verify, { ...expired, body: { outcome: 'pass' } });
-  await signer(sign, { ...expired, body: submission });
-  assert.equal((await owner(contracts)).contracts[0].status, 'expired');
+test('R02/R06 · 中英文多行边界原样保留，身份、金额、备注超限或无效周期拒绝，空结束日先提示必填', t => {
+  const store = launch(t);
+  const { draftId } = store.draft(a, draftBody());
+  for (const change of [{ name: ' ' }, { name: '甲'.repeat(41) }, { phone: '123' }, { phone: alice.phone + '0' },
+    { idCard: '' }, { idCard: bob.idCard + '8' }, { idCard: '0'.repeat(17) + 'z' }]) {
+    rejects('INVALID_INPUT', () => store.draft(a, draftBody({ identity: { ...alice, ...change } })));
+  }
+  const invalidContent = [
+    { title: '甲'.repeat(81) }, { terms: '甲'.repeat(10012) }, { notes: '乙'.repeat(2001) },
+    { amount: '0' }, { amount: '3.500' }, { amount: '99999999999' }, { amount: 12 }, { deposit: '-1' },
+    { period: 'week' }, { period: undefined }, { period: '' }, { address: '' },
+    { startDate: '2027-02-29' }, { endDate: '2026-01-01' }, { requireFace: true },
+  ];
+  for (const change of invalidContent) {
+    rejects('INVALID_INPUT', () => store.preview(a, { draftId, content: { ...lease, ...change } }));
+  }
+  rejects('INVALID_IMAGE', () => store.preview(a, { draftId, content: { ...lease, images: ['坏图'] } }));
+  assert.throws(() => store.preview(a, { draftId, content: { ...lease, endDate: '' } }), /请填写结束日期/);
+  const boundary = {
+    ...lease, title: 'T'.repeat(80), terms: '甲\n乙 '.repeat(2500), notes: 'A\n  '.repeat(500),
+    amount: '9999999999.99', deposit: '0',
+  };
+  const { previewId } = store.preview(a, { draftId, content: boundary });
+  const issued = store.issue(a, { draftId, previewId, signature });
+  assert.deepEqual(issued.content, boundary);
+  assert.deepEqual(store.read(issued.token, b).content, boundary);
+  const prepared = store.prepare(issued.token, b, submission);
+  store.finish(issued.token, b, prepared);
+  for (const actor of [a, b]) assert.deepEqual(store.detail(actor, null, issued.id).content, boundary);
+});
+
+test('双签顺序、身份变更、跨角色及跨版本隔离，核验失败取消超时过期后可重试', t => {
+  const store = launch(t);
+  const body = draftBody({ requireFace: true });
+  const { draftId } = store.draft(a, body);
+  const verify = outcome => store.verifyA(a, { draftId, outcome });
+  const show = () => store.preview(a, { draftId, content: general });
+  rejects('FACE_REQUIRED', show);
+  rejects('NOT_FOUND', () => store.verifyA(b, { draftId, outcome: 'pass' }));
+  rejects('INVALID_INPUT', () => store.draft(a, { ...body, verified: true }));
+  const failures = [['fail', 'FACE_FAILED'], ['cancel', 'FACE_CANCELLED'], ['timeout', 'FACE_TIMEOUT'],
+    ['expired', 'FACE_EXPIRED'], ['off', 'FACE_UNAVAILABLE']];
+  for (const [outcome, code] of failures) {
+    verify('pass');
+    rejects(code, () => verify(outcome));
+    rejects('FACE_REQUIRED', show);
+  }
+  verify('pass');
+  const prior = show();
+  const other = store.draft(a, draftBody({ requireFace: true }));
+  rejects('FACE_REQUIRED', () => store.preview(a, { draftId: other.draftId, content: general }));
+  store.draft(a, { ...body, identity: { ...alice, phone: '1001' + alice.phone.slice(4) } });
+  store.draft(a, body);
+  rejects('FACE_REQUIRED', show);
+  verify('pass');
+  rejects('PREVIEW_REQUIRED', () => store.issue(a, { draftId, previewId: prior.previewId, signature }));
+  const request = { draftId, previewId: show().previewId, signature };
+  store.advance(300000);
+  rejects('FACE_REQUIRED', () => store.issue(a, request));
+  assert.equal(store.list(a).length, 0);
+  verify('pass');
+  const first = store.issue(a, request);
+  const second = issue(store, lease, { requireFace: true, previousId: first.id });
+  const token = first.token;
+  store.advance(301000);
+  rejects('SIGNATURE_REQUIRED', () => store.finish(token, b, { outcome: 'pass' }));
+  const priorInk = store.prepare(token, b, { ...submission, identity: alice });
+  const prepared = store.prepare(token, b, submission);
+  rejects('SIGNATURE_REQUIRED', () => store.finish(token, b, { ...priorInk, outcome: 'pass' }));
+  rejects('SIGNATURE_REQUIRED', () => store.finish(token, third, { ...prepared, outcome: 'pass' }));
+  rejects('SIGNATURE_REQUIRED', () => store.finish(second.token, b, { ...prepared, outcome: 'pass' }));
+  for (const [outcome, code] of failures) {
+    rejects(code, () => store.finish(token, b, { ...prepared, outcome }));
+    const pending = store.read(token, b);
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.partyB, null);
+    assert.deepEqual(pending.partyA, first.partyA);
+    assert.equal(store.list(b).length, 0);
+  }
+  const signed = store.finish(token, b, { ...prepared, outcome: 'pass' });
+  assert.ok(signed.partyA.verifiedAt && signed.partyB.verifiedAt);
+  assert.equal(store.read(second.token, b).status, 'pending');
+});
+
+test('甲乙双方均拒绝空白、单击和超限签名，乙方只提交本人资料和笔迹', t => {
+  const store = launch(t);
+  const request = preview(store);
+  const invalid = [null, [], [[]], [[[0, 0]]], [[[0, 0], [0.01, 0]]], [[[0, 0], [-1, 1]]],
+    [[[0, 0], [null, 1]]], Array(129).fill(signature[0]), [Array(8001).fill([0, 0])]];
+  for (const ink of invalid) rejects('INVALID_INPUT', () => store.issue(a, { ...request, signature: ink }));
+  const { token } = store.issue(a, request);
+  for (const change of [
+    ...invalid.map(ink => ({ signature: ink })), { identity: { ...bob, phone: '123' } },
+    { identity: { ...bob, idCard: '' } }, { identity: { ...bob, name: ' ' } },
+    { terms: '修改甲方内容' }, { requireFace: true }, { verified: true }, { period: 'year' },
+  ]) rejects('INVALID_INPUT', () => store.prepare(token, b, { ...submission, ...change }));
+  assert.equal(store.read(token, b).status, 'pending');
+});
+
+test('服务未配置阻止双向核验，重启恢复后可重试，不影响免核验合同', t => {
+  const disk = temporaryDb(t);
+  let store = launch(t, disk);
+  const request = preview(store, lease, { requireFace: true });
+  const issued = issue(store, general, { requireFace: true });
+  const prepared = store.prepare(issued.token, b, submission);
+  store.close();
+  store = launch(t, { ...disk, provider: faceProvider('off') });
+  const verify = { draftId: request.draftId, outcome: 'pass' };
+  const finish = { ...prepared, outcome: 'pass' };
+  rejects('FACE_UNAVAILABLE', () => store.verifyA(a, verify));
+  rejects('FACE_UNAVAILABLE', () => store.issue(a, request));
+  rejects('FACE_UNAVAILABLE', () => store.finish(issued.token, b, finish));
+  const direct = issue(store);
+  store.finish(direct.token, b, store.prepare(direct.token, b, submission));
+  store.close();
+  store = launch(t, disk);
+  rejects('FACE_REQUIRED', () => store.issue(a, request));
+  store.verifyA(a, verify);
+  assert.equal(store.issue(a, request).status, 'pending');
+  assert.equal(store.finish(issued.token, b, finish).status, 'signed');
+});
+
+test('失效、过期邀请不可再读或签，原参与者仍能从合同库找回历史结果', t => {
+  const store = launch(t, { linkTtlSeconds: 1 });
+  const first = issue(store);
+  const second = issue(store);
+  const signed = store.finish(first.token, b, store.prepare(first.token, b, submission));
+  const prepared = store.prepare(second.token, b, submission);
+  rejects('INVALID_LINK', () => store.read('', b));
+  rejects('INVALID_LINK', () => store.read('invalid', b));
+  store.advance(1000);
+  for (const { token } of [first, second]) {
+    rejects('LINK_EXPIRED', () => store.read(token, b));
+    rejects('LINK_EXPIRED', () => store.prepare(token, b, submission));
+    rejects('LINK_EXPIRED', () => store.finish(token, b, prepared));
+  }
+  assert.deepEqual(store.detail(b, null, first.id), signed);
+  assert.equal(store.detail(a, null, first.id).status, 'signed');
+  assert.equal(store.detail(a, null, second.id).status, 'expired');
+});
+
+test('旧库只读兼容，连续重启两次保留待签、已签、过期、多版本及归属，不补造缺失资料', t => {
+  const disk = temporaryDb(t);
+  const old = new DatabaseSync(disk.dbPath);
+  old.exec(`
+    CREATE TABLE contracts (id TEXT PRIMARY KEY, owner TEXT, token TEXT, series TEXT,
+      version INTEGER, draft TEXT, created INTEGER, expires INTEGER);
+    CREATE TABLE signatures (contract TEXT PRIMARY KEY, result TEXT);
+  `);
+  const oldOwner = newToken();
+  const oldToken = newToken();
+  const { type, notes, images, ...fields } = general;
+  const content = { ...fields, partyA: '历史甲方', phone: alice.phone, contact: alice.name, requireFace: false };
+  for (let i = 1; i <= 3; i++) {
+    old.prepare('INSERT INTO contracts VALUES (?,?,?,?,?,?,?,?)')
+      .run('old-' + i, oldOwner, i === 1 ? oldToken : newToken(), 'series', i, JSON.stringify(content), 0, i === 3 ? 10 : 1000);
+  }
+  old.prepare('INSERT INTO signatures VALUES (?,?)').run('old-2', JSON.stringify({
+    partyB: bob.name, phone: bob.phone, signature, signedAt: new Date(88).toISOString(), verifiedAt: null,
+  }));
+  old.close();
+  for (let i = 0; i < 2; i++) {
+    const store = launch(t, { ...disk, now: () => 100 });
+    assert.equal(store.list(a, null).length, 0);
+    const rows = store.list(a, oldOwner).sort((x, y) => x.version - y.version);
+    assert.deepEqual(rows.map(row => row.status), ['pending', 'signed', 'expired']);
+    assert.deepEqual(rows.map(row => row.id), ['old-1', 'old-2', 'old-3']);
+    assert.ok(rows.every(row => row.legacy && !row.partyA.signature && !row.partyA.idCard));
+    assert.deepEqual(rows[1].partyB.signature, signature);
+    assert.equal(rows[1].partyB.idCard, '');
+    assert.equal(rows[1].content.period, undefined);
+    assert.equal(rows[1].content.terms, general.terms);
+    assert.equal(store.detail(a, oldOwner, 'old-3').status, 'expired');
+    assert.equal(store.read(oldToken, b).legacy, true);
+    rejects('LEGACY', () => store.prepare(oldToken, b, submission));
+    store.close();
+  }
 });

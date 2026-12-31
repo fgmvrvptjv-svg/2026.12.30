@@ -1,0 +1,146 @@
+import { $, app, api, bind, esc, icon, screen, time, toast, unavailable, warn } from './ui.js';
+import { paper, renderInk, badge, statusText, jump } from './paper.js';
+import { showQR } from './extras.js';
+import { start } from './owner.js';
+
+export async function library() {
+  app.innerHTML = '<p id="loading">正在读取合同…</p>';
+  const marker = $('#loading');
+  let contracts;
+  try {
+    ({ contracts } = await api('contracts'));
+  } catch (error) {
+    if (marker.isConnected) unavailable(error.message);
+    return;
+  }
+  if (!marker.isConnected) return;
+  let role = contracts.some(c => c.role === 'owner') ? 'owner' : 'signer';
+  screen('我的合同','按当前浏览器的本地身份查看，归档记录不会随邀请过期。',
+    `<div class="library">
+      <div class="tabs"><button id="owned">我发起的</button><button id="signed">我签署的</button></div>
+      <div class="filters"><label>${icon('search')}<input type="search" id="search" aria-label="搜索合同" placeholder="搜索合同名称或编号"></label>
+        <select id="filter" aria-label="合同状态"><option value="all">全部状态</option>
+          ${Object.entries(statusText).map(([key,name]) => `<option value="${key}">${name}</option>`).join('')}</select>
+      </div>
+      <div id="list"></div>
+    </div>`);
+  function draw() {
+    $('#owned').setAttribute('aria-pressed', String(role === 'owner'));
+    $('#signed').setAttribute('aria-pressed', String(role === 'signer'));
+    const q = $('#search').value.toLowerCase().trim();
+    const status = $('#filter').value;
+    const rows = contracts.filter(c => c.role === role && (status === 'all' || c.status === status)
+      && (c.content.title + ' ' + c.number).toLowerCase().includes(q));
+    $('#list').innerHTML = rows.map(c => `<section class="record card">
+      <div class="row"><h2>${icon('file')}${esc(c.content.title)}</h2>${badge(c)}</div>
+      <p>${c.legacy ? '历史单方合同 · ' : ''}${esc(c.number)} · V${c.version}</p>
+      <p>甲方　${esc(c.partyA.name)}　 乙方　${esc(c.partyB?.name || '待填写')}</p>
+      <div class="row"><small>${time(c.partyB?.signedAt || c.createdAt)}</small>
+        <a class="view" href="#contract/${esc(c.id)}">查看合同 ${icon('arrow')}</a></div></section>`).join('')
+      || '<div class="card empty">暂无符合条件的合同</div>';
+  }
+  bind('owned', () => { role = 'owner'; draw(); });
+  bind('signed', () => { role = 'signer'; draw(); });
+  $('#search').oninput = $('#filter').onchange = draw;
+  draw();
+}
+
+function share(c) {
+  return `<div class="panel card share">
+    <h2>${esc(c.content.title)}</h2>
+    <p>${esc(c.number)} · V${c.version} · 附件 ${c.content.images.length} 张</p>
+    <p>有效至 ${time(c.expiresAt)}</p>
+    <input readonly id="link" aria-label="乙方签署链接" value="${esc(c.url)}">
+    <button id="wechat">微信发送</button>
+    ${c.lan ? `<button id="qr">${icon('qr')}出示签约二维码</button>` : ''}
+    <button id="copy">${icon('copy')}复制签署链接</button>
+    <p id="shareHint" role="status">${c.lan ? '限同一局域网，持链接或二维码即可查看签署。' :
+      '仅本机可用，请在隐私窗口打开。手机扫码需设置 LAN_HOST 为本机局域网地址后重启，并通过该地址发起。'}</p>
+  </div>`;
+}
+function sharing(c) {
+  const hint = $('#shareHint');
+  bind('copy', async () => {
+    const link = $('#link');
+    link.select();
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(c.url);
+      else if (!document.execCommand('copy')) throw new Error();
+      toast('已复制专用链接，尚未发送');
+    } catch { hint.textContent = '自动复制不可用，请手动复制选中的签署链接。'; }
+  });
+  bind('qr', () => showQR(c.url));
+  bind('wechat', async () => {
+    if (!c.lan) {
+      hint.textContent = '当前仅本机可访问，无法发送至手机。请复制链接，在本机隐私窗口打开。';
+      return;
+    }
+    const data = { title:'合签 · 乙方签署邀请', url:c.url };
+    hint.textContent = '请选择微信和好友，确认分享乙方专用链接。分享不代表送达。';
+    try {
+      if (!navigator.share || (navigator.canShare && !navigator.canShare(data))) throw new Error();
+      await navigator.share(data);
+    } catch (error) {
+      hint.textContent = error.name === 'AbortError' ? '已取消分享。' :
+        '当前环境无法直接分享。请点「复制签署链接」，粘贴给同一局域网的微信好友，不要转发甲方页面。';
+    }
+  });
+}
+
+export function result(c) {
+  $('.extra-qr')?.close();
+  const done = c.status === 'signed' && !c.legacy;
+  const pending = c.status === 'pending' && !c.legacy;
+  const title = c.legacy ? '历史单方合同 · ' + statusText[c.status] :
+    done ? '合同已签署完毕' : pending ? '甲方已签字 · 待乙方签署' : '签署邀请已过期';
+  screen(title, c.legacy ? '原版本只读保留，未补签或补录核验。' :
+    done ? '双方签署记录已归档，可从各自的「我的合同」查看。' :
+    pending ? '请将本版专用邀请交给乙方。' : '本版不能继续签署，甲方可另行发起。',
+    `<div class="detail">
+      <aside>
+        ${pending ? share(c) : `<section class="card panel">${badge(c)}
+          <h3>${esc(c.content.title)}</h3><p>${esc(c.number)} · V${c.version}</p>
+          <p>发起于 ${time(c.createdAt)}</p>${c.partyB ? `<p>签署于 ${time(c.partyB.signedAt)}</p>` : ''}
+        </section>`}
+        ${c.role === 'owner' && !c.legacy ? '<button id="revise">修改并重新发起</button>' : ''}
+        <a class="button" href="/#records">进入我的合同</a>
+      </aside>${paper(c)}</div>`,jump('.document','查看全文'));
+  if (done) $('h1').className = 'completed';
+  renderInk(c);
+  bind('revise', () => {
+    history.pushState(null,'','/#new');
+    $('#new').classList.add('active');
+    $('#records').classList.remove('active');
+    start(c);
+  });
+  if (!pending) return;
+  sharing(c);
+  const marker = $('#link');
+  async function poll() {
+    if (!marker.isConnected) return;
+    try {
+      const { contracts } = await api('contracts');
+      if (!marker.isConnected) return;
+      const row = contracts.find(r => r.id === c.id);
+      if (!row) return unavailable('请使用发起时的本地身份查看。');
+      if (row.status !== 'pending') return detail(c.id);
+      $('#warning').hidden = true;
+    } catch {
+      if (!marker.isConnected) return;
+      warn('暂时无法更新合同状态，正在重试。');
+    }
+    setTimeout(poll, 2500);
+  }
+  setTimeout(poll, 2500);
+}
+
+export async function detail(id) {
+  app.innerHTML = '<p id="loading">正在读取详情…</p>';
+  const marker = $('#loading');
+  try {
+    const c = await api('contracts/' + encodeURIComponent(id));
+    if (marker.isConnected) result(c);
+  } catch (error) {
+    if (marker.isConnected) unavailable(error.message);
+  }
+}

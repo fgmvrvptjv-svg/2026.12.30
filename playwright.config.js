@@ -2,9 +2,10 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: 'e2e',
-  workers: 1,
+  workers: 2,
+  timeout: 90000,
   reporter: 'list',
-  // 链接与笔迹只留在本次测试的内存中，失败时也不录制页面。
+  // 两端使用独立上下文，关闭录屏、截图和跟踪以避免泄露演示凭据。
   use: {
     channel: process.env.E2E_CHANNEL || 'msedge',
     viewport: { width: 1440, height: 900 },
@@ -12,6 +13,6 @@ export default defineConfig({
     screenshot: 'off',
     trace: 'off',
     video: 'off',
-    actionTimeout: 6000,
+    actionTimeout: 8000,
   },
 });

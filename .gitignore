@@ -5,12 +5,15 @@ data/
 *.sqlite*
 *.log
 test-results/
+test-results-*/
 playwright-report/
 blob-report/
 coverage/
 tmp/
 *.png
 *.jpg
+*.jpeg
+*.mp4
 *.webm
 *.zip
 .vscode/

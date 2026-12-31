@@ -2,9 +2,12 @@ import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
-import { openStore, newToken } from './server/contracts.js';
+import { isIPv4 } from 'node:net';
+import { openStore } from './server/contracts.js';
 import { faceProvider } from './server/face.js';
 import { ApiError } from './server/validation.js';
+
+import { aiSuggest, qrDataURL, validateImages } from './server/extras.js';
 
 const mime = {
   '.html': 'text/html; charset=utf-8',
@@ -31,16 +34,6 @@ async function serveAsset(path, res) {
   }
 }
 
-function session(req, res, name, path) {
-  const prefix = name + '=';
-  const cookie = req.headers.cookie?.split(';').map(part => part.trim())
-    .find(part => part.startsWith(prefix))?.slice(prefix.length);
-  if (cookie && /^[\w-]{43}$/.test(cookie)) return cookie;
-  const value = newToken();
-  res.setHeader('Set-Cookie', prefix + value + '; Path=' + path + '; HttpOnly; SameSite=Strict; Max-Age=2592000');
-  return value;
-}
-
 async function readJson(req) {
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new ApiError(415, 'JSON_REQUIRED', '请使用 JSON 格式提交。');
@@ -49,7 +42,7 @@ async function readJson(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 1024 * 1024) throw new ApiError(413, 'TOO_LARGE', '提交内容过大，请精简后再试。');
+    if (size > 6 * 1024 * 1024) throw new ApiError(413, 'TOO_LARGE', '提交内容超出 6 MiB，请压缩图片后再试。');
     chunks.push(chunk);
   }
   try {
@@ -63,30 +56,64 @@ function json(res, status, value) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(value));
 }
 
-async function api(req, res, path, store) {
-  const post = req.method === 'POST';
-  if (!post && req.method !== 'GET') throw new ApiError(405, 'METHOD', '不支持该操作。');
-  const body = post ? await readJson(req) : null;
-  if (path === '/api/contracts') {
-    const owner = session(req, res, 'esign_owner', path);
-    if (post) return json(res, 201, store.issue(owner, body));
-    return json(res, 200, { contracts: store.list(owner) });
-  }
+async function api(req, res, path, store, aiMode, lanHost) {
+  const actor = req.headers['x-actor'];
+  if (!/^[\w-]{43}$/.test(actor)) throw new ApiError(401, 'SESSION', '请启用浏览器本地存储后重新打开。');
   const token = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization)?.[1] || '';
-  const signer = session(req, res, 'esign_signer', '/api/sign');
-  if (path === '/api/sign') {
-    return json(res, 200, post ? store.sign(token, signer, body) : store.read(token, signer));
+  const legacy = /(?:^|; *)esign_owner=([\w-]{43})(?:;|$)/.exec(req.headers.cookie)?.[1] || null;
+  const send = data => json(res, 200, data);
+  const origin = lanHost ? 'http://' + lanHost + ':' + req.socket.localPort : 'http://' + req.headers.host;
+  function invitation(c) {
+    const { token: key, ...contract } = c;
+    if (!key || c.status !== 'pending' || c.legacy) return contract;
+    return { ...contract, url: origin + '/sign#' + key, lan: Boolean(lanHost) };
   }
-  if (post && path === '/api/sign/verify') return json(res, 200, store.verify(token, signer, body));
-  throw missing();
+  if (req.method === 'GET') {
+    if (path === '/api/contracts') return send({ contracts: store.list(actor, legacy) });
+    if (path.startsWith('/api/contracts/')) return send(invitation(store.detail(actor, legacy, path.slice(15))));
+    if (path === '/api/sign') return send(store.read(token, actor));
+    throw missing();
+  }
+  if (req.method !== 'POST') throw new ApiError(405, 'METHOD', '不支持该操作。');
+  const body = await readJson(req);
+  switch (path) {
+    case '/api/draft': return send(store.draft(actor, body));
+    case '/api/verify': return send(store.verifyA(actor, body));
+    case '/api/preview': return send(store.preview(actor, body));
+    case '/api/issue': return send(invitation(store.issue(actor, body)));
+    case '/api/sign/prepare': return send(store.prepare(token, actor, body));
+    case '/api/sign/finish': return send(store.finish(token, actor, body));
+    case '/api/ai': return send(await aiSuggest(body, aiMode));
+    case '/api/images':
+      validateImages(body.images);
+      return send({ ok: true });
+    case '/api/qr': {
+      const prefix = origin + '/sign#';
+      if (!lanHost || typeof body.url !== 'string' || !body.url.startsWith(prefix)
+        || !/^[\w-]{43}$/.test(body.url.slice(prefix.length))) {
+        throw new ApiError(400, 'NO_LAN', '请先配置本机局域网地址再出示签约码。');
+      }
+      const c = store.read(body.url.slice(prefix.length), actor);
+      if (invitation(store.detail(actor, legacy, c.id)).url !== body.url) throw missing();
+      return send({ image: await qrDataURL(body.url) });
+    }
+    default: throw missing();
+  }
+}
+
+function privateHost(host) {
+  return isIPv4(host) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
 }
 
 export function createApp({
+  lanHost = process.env.LAN_HOST || '',
+  aiMode = process.env.AI_MODE || 'off',
   dbPath = join(import.meta.dirname, 'data', 'esign.sqlite'),
   faceMode = process.env.FACE_MODE ?? 'mock',
   linkTtlSeconds = Number(process.env.LINK_TTL_SECONDS ?? 604800),
   now = Date.now,
 } = {}) {
+  if (lanHost && !privateHost(lanHost)) throw new Error('LAN_HOST 必须为本机私有局域网 IPv4 地址。');
   if (!Number.isInteger(linkTtlSeconds) || linkTtlSeconds < 1 || linkTtlSeconds > 31536000) {
     throw new Error('LINK_TTL_SECONDS 应为 1 到 31536000 之间的整数。');
   }
@@ -101,12 +128,12 @@ export function createApp({
       "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
     try {
       const { host, origin } = req.headers;
-      if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host)
+      if ((!(lanHost && host === lanHost + ':' + req.socket.localPort) && !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host))
         || (origin && origin !== 'http://' + host)) {
         throw new ApiError(403, 'ORIGIN', '仅支持本机同源访问。');
       }
       const path = req.url.split('?')[0];
-      if (path.startsWith('/api/')) return await api(req, res, path, store);
+      if (path.startsWith('/api/')) return await api(req, res, path, store, aiMode, lanHost);
       if (req.method !== 'GET' && req.method !== 'HEAD') throw missing();
       await serveAsset(path, res);
     } catch (error) {
@@ -119,8 +146,9 @@ export function createApp({
 }
 
 if (import.meta.main) {
+  const host = process.env.LAN_HOST || '127.0.0.1';
   const server = createApp();
-  server.listen(Number(process.env.PORT ?? 3000), '127.0.0.1', () => {
-    console.log('电子签本地演示  http://127.0.0.1:' + server.address().port);
+  server.listen(Number(process.env.PORT ?? 3000), host, () => {
+    console.log('合签演示  http://' + host + ':' + server.address().port);
   });
 }

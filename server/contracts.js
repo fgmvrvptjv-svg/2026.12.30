@@ -1,33 +1,73 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { ApiError, validateDraft, validateSubmission } from './validation.js';
+import { ApiError, allowFields, validateContent, validateDraft, validateIdentity, validateSignature } from './validation.js';
 import { faceUnavailable } from './face.js';
+import { validateImages } from './extras.js';
 
-const iso = time => new Date(time).toISOString();
+const iso = value => new Date(value).toISOString();
 const verificationTtl = 5 * 60 * 1000;
 export const newToken = () => randomBytes(32).toString('base64url');
+
+function notFound() {
+  throw new ApiError(404, 'NOT_FOUND', '当前身份下没有找到这份合同或草稿。');
+}
+
+function conflict() {
+  throw new ApiError(409, 'SIGNED_CONFLICT', '这份合同已签字，本次提交未生效。请查看已保存的合同。');
+}
+
+function status(completed, expires, time) {
+  return completed ? 'signed' : expires <= time ? 'expired' : 'pending';
+}
+
+// 老库没有可供恢复的甲方笔迹、证件号或乙方持久身份。保持原表不动，按旧归属只读展示。
+function legacyContract(row, now, role) {
+  const { partyA, phone, contact, requireFace, ...content } = JSON.parse(row.draft);
+  const result = row.result && JSON.parse(row.result);
+  const mask = value => value ? value.slice(0, 3) + '****' + value.slice(-4) : '';
+  return {
+    id: row.id, number: row.id, version: row.version, role, legacy: true, requireFace,
+    createdAt: iso(row.created), expiresAt: iso(row.expires), faceMode: 'off',
+    status: status(result, row.expires, now), contact,
+    content: { type: 'general', notes: '', images: [], ...content },
+    partyA: { name: partyA, phone: mask(phone), idCard: '', signature: null, signedAt: null, verifiedAt: null },
+    partyB: result ? {
+      name: result.partyB, phone: mask(result.phone), idCard: '', signature: result.signature,
+      signedAt: result.signedAt, verifiedAt: result.verifiedAt,
+    } : null,
+  };
+}
 
 export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
   const db = new DatabaseSync(dbPath);
   db.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 3000;
-    CREATE TABLE IF NOT EXISTS contracts (
-      id TEXT PRIMARY KEY, owner TEXT NOT NULL, token TEXT UNIQUE NOT NULL,
-      series TEXT NOT NULL, version INTEGER NOT NULL, draft TEXT NOT NULL,
-      created INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE(series, version)
+    CREATE TABLE IF NOT EXISTS hq_versions (
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, draft_id TEXT NOT NULL, previous_id TEXT,
+      number TEXT NOT NULL, version INTEGER NOT NULL, identity TEXT NOT NULL,
+      fingerprint TEXT NOT NULL, require_face INTEGER NOT NULL, verified INTEGER, mode TEXT,
+      preview TEXT, title TEXT, token TEXT UNIQUE, issued INTEGER, expires INTEGER, signature TEXT,
+      UNIQUE(owner, draft_id), UNIQUE(number, version)
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS contracts_by_owner ON contracts(owner);
-    CREATE TABLE IF NOT EXISTS verifications (
-      contract TEXT REFERENCES contracts(id), session TEXT, mode TEXT NOT NULL,
-      verified INTEGER NOT NULL, PRIMARY KEY(contract, session)
+    CREATE TABLE IF NOT EXISTS hq_documents (
+      contract TEXT PRIMARY KEY REFERENCES hq_versions(id), content TEXT NOT NULL
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS signatures (
-      contract TEXT PRIMARY KEY REFERENCES contracts(id), result TEXT NOT NULL
+    CREATE TABLE IF NOT EXISTS hq_prepared (
+      contract TEXT NOT NULL REFERENCES hq_versions(id), actor TEXT NOT NULL,
+      prepared_id TEXT UNIQUE NOT NULL, submission TEXT NOT NULL,
+      PRIMARY KEY(contract, actor)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS hq_completed (
+      contract TEXT PRIMARY KEY REFERENCES hq_versions(id), signer TEXT NOT NULL,
+      prepared_id TEXT NOT NULL, submission TEXT NOT NULL, signed INTEGER NOT NULL,
+      verified INTEGER
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS hq_by_signer ON hq_completed(signer);
   `);
+  const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contracts'").get();
+  const oldQuery = 'SELECT c.*, s.result FROM contracts c LEFT JOIN signatures s ON s.contract = c.id';
 
-  // 在一次短事务内分配版本或检查签署条件并插入唯一记录。
   function atomic(write) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -40,114 +80,241 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
     }
   }
 
-  const projection = 'SELECT c.*, s.result FROM contracts c LEFT JOIN signatures s ON s.contract = c.id';
-
-  function verification(row, session, time) {
-    if (!session || provider.mode === 'off') return null;
-    const receipt = db.prepare(`SELECT verified FROM verifications WHERE contract = ? AND session = ?
-      AND mode = ? AND verified > ? AND verified <= ?`).get(
-      row.id, session, provider.mode, time - verificationTtl, time);
-    return receipt ? iso(receipt.verified) : null;
+  function draftRow(owner, draftId) {
+    if (typeof draftId !== 'string') notFound();
+    return db.prepare('SELECT * FROM hq_versions WHERE owner = ? AND draft_id = ?').get(owner, draftId);
   }
 
-  function present(row, time, session) {
-    const result = row.result ? JSON.parse(row.result) : null;
-    return {
-      ...JSON.parse(row.draft),
-      id: row.id,
-      version: row.version,
-      createdAt: iso(row.created),
-      expiresAt: iso(row.expires),
-      status: result ? 'signed' : row.expires <= time ? 'expired' : 'pending',
-      faceMode: provider.mode,
-      verified: Boolean(result ? result.verifiedAt : verification(row, session, time)),
-      result,
-    };
-  }
-
-  // 仅甲方记录包含可重新复制链接的凭据。
-  function forOwner(row, time) {
-    return { ...present(row, time), token: row.token };
-  }
-
-  function find(token, time) {
-    const row = db.prepare(projection + ' WHERE c.token = ?').get(token);
-    if (!row) throw new ApiError(404, 'INVALID_LINK', '签署链接无效，请向甲方索取正确的链接。');
-    if (row.expires <= time) throw new ApiError(410, 'LINK_EXPIRED', '签署链接已过期，请联系甲方。');
+  function editable(owner, draftId) {
+    const row = draftRow(owner, draftId);
+    if (!row) notFound();
+    if (row.issued != null) conflict();
     return row;
   }
 
-  return {
-    close: () => db.close(),
+  function verified(row, time) {
+    return provider.mode !== 'off' && row.mode === provider.mode && row.verified != null
+      && row.verified > time - verificationTtl && row.verified <= time;
+  }
 
-    list(owner) {
-      const time = now();
-      return db.prepare(projection + ' WHERE c.owner = ? ORDER BY c.rowid DESC')
-        .all(owner).map(row => forOwner(row, time));
-    },
+  function requireA(row) {
+    if (!row.require_face) return;
+    if (provider.mode === 'off') faceUnavailable();
+    if (!verified(row, now())) throw new ApiError(403, 'FACE_REQUIRED', '请甲方先完成核验，已过期请重新核验。');
+  }
 
-    issue(owner, body) {
-      const draft = validateDraft(body);
-      return atomic(() => {
+  function draftInfo(row) {
+    return {
+      draftId: row.draft_id, number: row.number, version: row.version, faceMode: provider.mode,
+      verified: verified(row, now()), previewId: row.preview,
+    };
+  }
+
+  function draft(owner, body) {
+    const { fingerprint, identity } = validateDraft(body);
+    const { draftId, requireFace, previousId = null } = body;
+    return atomic(() => {
+      const existing = draftRow(owner, draftId);
+      if (existing) {
+        if (existing.issued != null) conflict();
+        if (existing.previous_id !== previousId) {
+          throw new ApiError(409, 'DRAFT_SOURCE', '修订来源已变更，请另建草稿。');
+        }
+        if (existing.fingerprint !== fingerprint || existing.require_face !== Number(requireFace)) {
+          db.prepare(`UPDATE hq_versions SET identity = ?, fingerprint = ?, require_face = ?,
+            preview = NULL, verified = NULL, mode = NULL WHERE id = ?`)
+            .run(JSON.stringify(identity), fingerprint, Number(requireFace), existing.id);
+        }
+      } else {
         const id = randomUUID();
-        const time = now();
-        let series = id;
+        let number = 'HQ-' + id.slice(0, 18).toUpperCase();
         let version = 1;
-        if (body.previousId) {
-          const previous = db.prepare('SELECT series FROM contracts WHERE id = ? AND owner = ?')
-            .get(body.previousId, owner);
-          if (!previous) throw new ApiError(404, 'NOT_FOUND', '未找到当前甲方的原合同。');
-          series = previous.series;
-          version = db.prepare('SELECT MAX(version) + 1 AS next FROM contracts WHERE series = ?')
-            .get(series).next;
+        if (previousId) {
+          const source = db.prepare(`SELECT number FROM hq_versions
+            WHERE id = ? AND owner = ? AND issued IS NOT NULL`).get(previousId, owner);
+          if (!source) notFound();
+          number = source.number;
+          version = db.prepare('SELECT MAX(version) + 1 AS next FROM hq_versions WHERE number = ?').get(number).next;
         }
-        db.prepare(`INSERT INTO contracts (id, owner, token, series, version, draft, created, expires)
-                    VALUES (?,?,?,?,?,?,?,?)`)
-          .run(id, owner, newToken(), series, version, JSON.stringify(draft), time, time + linkTtlSeconds * 1000);
-        return forOwner(db.prepare(projection + ' WHERE c.id = ?').get(id), time);
-      });
-    },
-
-    read(token, session) {
-      const time = now();
-      return present(find(token, time), time, session);
-    },
-
-    verify(token, session, body) {
-      const time = now();
-      const row = find(token, time);
-      if (row.result) throw new ApiError(409, 'SIGNED', '合同已签署，请刷新查看结果。');
-      if (!JSON.parse(row.draft).requireFace) {
-        throw new ApiError(409, 'NOT_REQUIRED', '本合同无需核验，请直接手写签名。');
+        db.prepare(`INSERT INTO hq_versions
+          (id, owner, draft_id, previous_id, number, version, identity, fingerprint, require_face)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, draftId, previousId,
+          number, version, JSON.stringify(identity), fingerprint, Number(requireFace));
       }
-      // 重新核验时先撤销旧凭据，即使本次核验失败也不恢复。
-      db.prepare('DELETE FROM verifications WHERE (contract = ? AND session = ?) OR verified <= ?')
-        .run(row.id, session, time - verificationTtl);
-      if (provider.verify({ contractId: row.id, session, body }) !== true) faceUnavailable();
-      db.prepare('INSERT INTO verifications (contract, session, mode, verified) VALUES (?,?,?,?)')
-        .run(row.id, session, provider.mode, time);
-      return { verified: true };
-    },
+      return draftInfo(draftRow(owner, draftId));
+    });
+  }
 
-    sign(token, session, body) {
-      const submission = validateSubmission(body);
-      return atomic(() => {
-        const time = now();
-        const row = find(token, time);
-        if (row.result) return present(row, time, session);
-        let verifiedAt = null;
-        if (JSON.parse(row.draft).requireFace) {
-          if (provider.mode === 'off') faceUnavailable();
-          verifiedAt = verification(row, session, time);
-          if (!verifiedAt) {
-            throw new ApiError(403, 'FACE_REQUIRED', '人脸核验未通过或已过期，请重新核验。');
-          }
-        }
-        row.result = JSON.stringify({ ...submission, signedAt: iso(time), verifiedAt });
-        db.prepare('INSERT INTO signatures (contract, result) VALUES (?, ?)').run(row.id, row.result);
-        db.prepare('DELETE FROM verifications WHERE contract = ?').run(row.id);
-        return present(row, time, session);
-      });
-    },
-  };
+  function verifyA(owner, body) {
+    allowFields(body, ['draftId', 'outcome']);
+    const failure = atomic(() => {
+      const row = editable(owner, body.draftId);
+      if (!row.require_face) throw new ApiError(409, 'NOT_REQUIRED', '本合同无需核验。');
+      db.prepare('UPDATE hq_versions SET verified = NULL, mode = NULL WHERE id = ?').run(row.id);
+      try {
+        if (provider.verify({ role: 'owner', actor: owner, contractId: row.id,
+          fingerprint: row.fingerprint, outcome: body.outcome }) !== true) faceUnavailable();
+      } catch (error) {
+        // 先提交旧凭据的失效，再向调用方报告本次失败。
+        return error;
+      }
+      db.prepare('UPDATE hq_versions SET verified = ?, mode = ? WHERE id = ?').run(now(), provider.mode, row.id);
+    });
+    if (failure) throw failure;
+    return { verified: true };
+  }
+
+  function preview(owner, body) {
+    allowFields(body, ['draftId', 'content']);
+    return atomic(() => {
+      const row = editable(owner, body.draftId);
+      requireA(row);
+      const content = validateContent(body.content);
+      validateImages(content.images);
+      db.prepare(`INSERT INTO hq_documents VALUES (?, ?)
+        ON CONFLICT(contract) DO UPDATE SET content = excluded.content`).run(row.id, JSON.stringify(content));
+      db.prepare('UPDATE hq_versions SET preview = ?, title = ? WHERE id = ?').run(newToken(), content.title, row.id);
+      return draftInfo(draftRow(owner, body.draftId));
+    });
+  }
+
+  const issued = `SELECT v.*, c.signer, c.prepared_id, c.submission, c.signed, c.verified AS verified_b
+    FROM hq_versions v LEFT JOIN hq_completed c ON c.contract = v.id WHERE v.issued IS NOT NULL`;
+
+  function present(row, role, summary = false) {
+    const result = row.submission && JSON.parse(row.submission);
+    const content = summary ? { title: row.title }
+      : JSON.parse(db.prepare('SELECT content FROM hq_documents WHERE contract = ?').get(row.id).content);
+    const current = status(result, row.expires, now());
+    return {
+      id: row.id, number: row.number, version: row.version, role, content, legacy: false,
+      createdAt: iso(row.issued), expiresAt: iso(row.expires), requireFace: Boolean(row.require_face),
+      faceMode: provider.mode, status: current,
+      ...(role === 'owner' && !summary && current === 'pending' && { token: row.token }),
+      partyA: {
+        ...JSON.parse(row.identity), signedAt: iso(row.issued),
+        verifiedAt: row.verified == null ? null : iso(row.verified),
+        ...(!summary && { signature: JSON.parse(row.signature) }),
+      },
+      partyB: result ? {
+        ...result.identity, signedAt: iso(row.signed), verifiedAt: row.verified_b == null ? null : iso(row.verified_b),
+        ...(!summary && { signature: result.signature }),
+      } : null,
+    };
+  }
+
+  function list(actor, legacyOwner) {
+    const rows = db.prepare(issued + ' AND (v.owner = ? OR c.signer = ?)').all(actor, actor);
+    const result = [];
+    for (const row of rows) {
+      if (row.owner === actor) result.push(present(row, 'owner', true));
+      if (row.signer === actor) result.push(present(row, 'signer', true));
+    }
+    if (legacy && legacyOwner) {
+      for (const row of db.prepare(oldQuery + ' WHERE c.owner = ?').all(legacyOwner)) {
+        result.push(legacyContract(row, now(), 'owner'));
+      }
+    }
+    const time = item => item.partyB?.signedAt || item.createdAt;
+    return result.sort((a, b) => time(b).localeCompare(time(a)));
+  }
+
+  function detail(actor, legacyOwner, id) {
+    const row = db.prepare(issued + ' AND v.id = ? AND (v.owner = ? OR c.signer = ?)').get(id, actor, actor);
+    if (row) return present(row, row.owner === actor ? 'owner' : 'signer');
+    if (legacy && legacyOwner) {
+      const old = db.prepare(oldQuery + ' WHERE c.id = ? AND c.owner = ?').get(id, legacyOwner);
+      if (old) return legacyContract(old, now(), 'owner');
+    }
+    notFound();
+  }
+
+  function issue(owner, body) {
+    allowFields(body, ['draftId', 'previewId', 'signature']);
+    const signature = JSON.stringify(validateSignature(body.signature));
+    return atomic(() => {
+      const row = draftRow(owner, body.draftId);
+      if (!row) notFound();
+      if (row.issued != null) {
+        if (row.preview !== body.previewId || row.signature !== signature) conflict();
+        return detail(owner, null, row.id);
+      }
+      requireA(row);
+      if (!row.preview || row.preview !== body.previewId) {
+        throw new ApiError(409, 'PREVIEW_REQUIRED', '请重新核对最新合同全文后再签字。');
+      }
+      const time = now();
+      db.prepare(`UPDATE hq_versions SET token = ?, issued = ?, expires = ?, signature = ?
+        WHERE id = ?`).run(newToken(), time, time + linkTtlSeconds * 1000, signature, row.id);
+      return detail(owner, null, row.id);
+    });
+  }
+
+  function invitation(token, readOnly = false) {
+    const row = db.prepare(issued + ' AND v.token = ?').get(token);
+    const old = !row && legacy && db.prepare(oldQuery + ' WHERE c.token = ?').get(token);
+    if (!row && !old) throw new ApiError(404, 'INVALID_LINK', '签署链接无效，请向甲方索取正确的链接。');
+    if ((row || old).expires <= now()) throw new ApiError(410, 'LINK_EXPIRED', '签署链接已过期，请联系甲方。');
+    if (old && !readOnly) throw new ApiError(409, 'LEGACY', '旧版合同仅供查阅，请由甲方重新发起。');
+    return old || row;
+  }
+
+  function read(token) {
+    const row = invitation(token, true);
+    return row.draft ? legacyContract(row, now(), 'signer') : present(row, 'signer');
+  }
+
+  function prepare(token, actor, body) {
+    allowFields(body, ['identity', 'signature']);
+    const submission = JSON.stringify({
+      ...validateIdentity(body.identity),
+      signature: validateSignature(body.signature),
+    });
+    return atomic(() => {
+      const row = invitation(token);
+      if (row.signed != null) {
+        if (row.signer !== actor || row.submission !== submission) conflict();
+        return { preparedId: row.prepared_id };
+      }
+      const prior = db.prepare('SELECT * FROM hq_prepared WHERE contract = ? AND actor = ?').get(row.id, actor);
+      if (prior?.submission === submission) return { preparedId: prior.prepared_id };
+      const preparedId = randomUUID();
+      db.prepare(`INSERT INTO hq_prepared VALUES (?, ?, ?, ?)
+        ON CONFLICT(contract, actor) DO UPDATE SET prepared_id = excluded.prepared_id,
+        submission = excluded.submission`).run(row.id, actor, preparedId, submission);
+      return { preparedId };
+    });
+  }
+
+  // 只有已确认的乙方资料与笔迹才可进入核验。乙方凭据仅在本次事务内有效，不跨请求复用。
+  function finish(token, actor, body) {
+    allowFields(body, ['preparedId', 'outcome']);
+    return atomic(() => {
+      const row = invitation(token);
+      if (row.signed != null) {
+        if (row.signer !== actor || row.prepared_id !== body.preparedId) conflict();
+        return present(row, 'signer');
+      }
+      const prepared = db.prepare('SELECT * FROM hq_prepared WHERE contract = ? AND actor = ?').get(row.id, actor);
+      if (!prepared || prepared.prepared_id !== body.preparedId) {
+        throw new ApiError(409, 'SIGNATURE_REQUIRED', '请乙方核对当前资料，重新手写并确认签名。');
+      }
+      if (row.require_face) {
+        const { fingerprint } = JSON.parse(prepared.submission);
+        if (provider.verify({ role: 'signer', actor, contractId: row.id, preparedId: body.preparedId,
+          fingerprint, outcome: body.outcome }) !== true) faceUnavailable();
+      } else if (body.outcome != null) {
+        throw new ApiError(409, 'NOT_REQUIRED', '本合同无需核验。');
+      }
+      const time = now();
+      if (time >= row.expires) throw new ApiError(410, 'LINK_EXPIRED', '签署链接已过期，请联系甲方。');
+      // 已完成表按合同唯一，并由 owner 和 signer 的关联直接生成两方合同库。
+      db.prepare('INSERT INTO hq_completed VALUES (?, ?, ?, ?, ?, ?)')
+        .run(row.id, actor, body.preparedId, prepared.submission, time, row.require_face ? time : null);
+      db.prepare('DELETE FROM hq_prepared WHERE contract = ?').run(row.id);
+      return present(db.prepare(issued + ' AND v.id = ?').get(row.id), 'signer');
+    });
+  }
+
+  return { close: () => db.close(), list, detail, draft, verifyA, preview, issue, read, prepare, finish };
 }
