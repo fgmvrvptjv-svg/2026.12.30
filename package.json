@@ -1,15 +1,23 @@
 {
-  "name": "moqi-esign-demo",
-  "version": "0.1.0",
+  "name": "heqian-esign-demo",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24.15.0" },
+  "engines": {
+    "node": ">=24.15.0"
+  },
   "scripts": {
     "start": "node server.js",
     "test": "node --test test/*.test.js",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.1"
+    "@playwright/test": "1.66.1",
+    "jsqr": "1.4.0"
+  },
+  "dependencies": {
+    "jpeg-js": "0.4.4",
+    "pngjs": "7.0.0",
+    "qrcode-generator": "2.0.4"
   }
 }

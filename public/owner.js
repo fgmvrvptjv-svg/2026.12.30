@@ -1,205 +1,156 @@
-import { $, app, api, esc, field, phoneField, icon, screen, time, toast, unavailable, validate, warn } from './ui.js';
-import { badge, paper, resultPanel, showInk } from './paper.js';
+import { $, api, bind, busy, esc, faceControl, icon, identityFields, randomId,
+  sampleIdentity, screen, validate, warn, watchIdentity } from './ui.js';
+import { paper, inkBox, bindInk, jump } from './paper.js';
+import { blank, editor } from './editor.js';
 
-const sample = {
-  partyA: '青屿设计工作室（虚构）', contact: '林小样', phone: '10000000000',
-  title: '品牌插画设计服务合同', amount: '6800.00', startDate: '2027-01-01', endDate: '2027-03-31',
-};
-const template = `一、服务内容
-乙方按照甲方确认的需求提供服务，具体交付内容和进度由双方书面确认。
+// 每份工作中的草稿按独立 ID 保存，页面内导航时可以分别恢复。
+const drafts = new Map();
 
-二、交付与验收
-乙方应在合同期限内提交成果。甲方应在收到成果后五个工作日内完成验收，并集中反馈修改意见。
-
-三、费用与支付
-甲方应在验收通过后十个工作日内，按本合同约定的金额向乙方支付费用。`;
-
-const steps = [
-  ['填写信息', '录入甲方信息与合同要素'],
-  ['编辑草稿', '根据需要调整合同条款'],
-  ['预览发起', '确认全文，生成乙方专用链接'],
-];
-function guide(index) {
-  return `<aside class="card guide"><img src="/contract.svg" alt="">
-    <div><h2>发起流程</h2><ol>${steps.map(([title, note], i) =>
-      `<li class="${i < index ? 'done' : i === index ? 'current' : ''}">
-        <span>${i < index ? icon('check') : i + 1}</span><div><strong>${title}</strong><p>${note}</p></div>
-      </li>`).join('')}</ol></div></aside>`;
+function progress() {
+  return `<aside class="guide card">
+    <img src="/contract.svg" alt="">
+    <div><h2>签署流程</h2><ol>
+      <li><span>1</span><div><strong>填写本人信息</strong><p>选择是否开启双方人脸核验</p></div></li>
+      <li><span>2</span><div><strong>起草并签字</strong><p>编辑条款、添加附件，核对全文</p></div></li>
+      <li><span>3</span><div><strong>邀请乙方签署</strong><p>乙方填写资料并签字，完成后双方归档</p></div></li>
+    </ol></div></aside>`;
 }
 
-let draft = {};
-function details() {
-  const d = draft;
-  screen(d.previousId ? '重新发起' : '发起合同',
-    d.previousId ? '确认后将生成新版本和专用链接，原版本及链接不受影响。' : '填写以下信息，生成可编辑的合同草稿。',
-    `<div class="layout">
-      <form class="card details" autocomplete="off" novalidate>
-        <section>
-          <h2>${icon('person')}甲方信息<button class="text" type="button" id="sample">${icon('wand')}填入示例</button></h2>
-          <div class="fields">
-            ${field('partyA', '甲方名称', d.partyA, '请输入个人或单位全称', 'maxlength="80"', true)}
-            ${field('contact', '联系人', d.contact, '请输入联系人姓名', 'maxlength="40"')}
-            ${phoneField(d.phone)}
-          </div>
-        </section>
-        <section>
-          <h2>${icon('file')}合同要素</h2>
-          <div class="fields">
-            ${field('title', '合同名称', d.title, '如：设计服务合同', 'maxlength="80"')}
-            ${field('amount', '合同金额（元）', d.amount, '0.00',
-              'inputmode="decimal" maxlength="13" pattern="(0|[1-9][0-9]{0,9})([.][0-9]{1,2})?" title="整数最多 10 位，小数最多 2 位"')}
-            ${field('startDate', '开始日期', d.startDate, '', 'type="date" min="1000-01-01" max="9999-12-31"')}
-            ${field('endDate', '结束日期', d.endDate, '', 'type="date" min="1000-01-01" max="9999-12-31"')}
-          </div>
-        </section>
-        <label class="switch">${icon('shield')}<span><b>要求乙方人脸核验</b>
-          <small>仅模拟核验流程，不采集真实人脸</small></span>
-          <input id="requireFace" type="checkbox" role="switch" ${d.requireFace ? 'checked' : ''}>
-        </label>
-        <div class="actions"><button class="primary" id="draft">生成草稿 ${icon('arrow')}</button></div>
-      </form>${guide(0)}
-    </div>`);
-  const form = $('form');
-  function collect() {
-    for (const [key, value] of new FormData(form)) d[key] = value.trim();
-    d.requireFace = $('#requireFace').checked;
+export function start(source) {
+  const state = {
+    draftId:randomId(), identity:{}, requireFace:source?.requireFace ?? false,
+    content:source ? structuredClone(source.content) : blank(), templates:{},
+    previousId:source?.id, source:source ? `修订自 ${source.number} · V${source.version}，原版本保持不变。` : '',
+  };
+  const remember = resume => { state.resume = resume; drafts.set(state.draftId, state); };
+  function invalidate() {
+    state.signature = null;
+    state.verified = false;
+    remember(identify);
   }
-  form.oninput = collect;
-  $('#sample').onclick = () => {
-    for (const [key, value] of Object.entries(sample)) {
-      if (!form.elements[key].value.trim()) form.elements[key].value = value;
-    }
-    collect();
-    toast('已用虚构示例补全空白字段');
-  };
-  form.onsubmit = event => {
-    event.preventDefault();
-    if (!validate(form)) return;
-    collect();
-    d.terms ??= template;
-    compose(true);
-  };
-}
 
-function compose(edit) {
-  screen(edit ? '编辑草稿' : '预览合同',
-    edit ? '可直接修改下方合同条款，其他信息可返回上一步调整。' : '确认后锁定本版内容。乙方仅可填写自己的资料并签署。',
-    `<div class="layout"><div>
-      ${paper(draft, { edit })}
-      <div class="actions"><button id="back">${edit ? '返回填写' : '返回修改'}</button>
-        ${edit ? `<button class="primary" id="preview">预览全文 ${icon('arrow')}</button>` :
-          `<button class="primary" id="issue">确认发起 ${icon('arrow')}</button>`}
-      </div></div>${guide(edit ? 1 : 2)}</div>`);
-  $('#back').onclick = () => edit ? details() : compose(true);
-  if (edit) {
-    $('#terms').oninput = event => { draft.terms = event.target.value; };
-    $('#preview').onclick = () => {
-      if (!validate(app)) return;
-      draft.terms = $('#terms').value.trim();
-      compose(false);
+  function identify() {
+    const saved = Array.from(drafts.values()).reverse().filter(d => d !== state);
+    screen(state.previousId ? '修订合同' : '发起签署',state.source || '只需填写您的信息，乙方将在收到邀请后自行填写。',
+      `<div class="launch">
+        <div>
+          <div class="card form person">
+            <h2>${icon('person')}甲方信息<button class="text" id="sample">${icon('wand')}虚构示例</button></h2>
+            ${identityFields(state.identity)}
+          </div>
+          <label class="switch card">${icon('camera')}<span><b>双方人脸核验</b><small>您先核验，乙方签字后核验 · 仅模拟</small></span>
+            <input type="checkbox" role="switch" id="requireFace" ${state.requireFace ? 'checked' : ''}></label>
+          <p class="hint">${icon('shield')}仅供演示，请使用虚构资料。证件格式校验不代表实名。</p>
+          <div class="actions"><button class="primary" id="start"></button></div>
+          ${saved.length ? `<section class="saved"><h3>当前标签页的草稿</h3>
+            ${saved.map((d,i) => `<button ${i ? '' : 'id="continue"'} data-resume="${i}">
+              <span>${d.previousId ? '修订' : '新建'} · ${esc(d.content.title || '未命名合同')}</span>继续草稿 →</button>`).join('')}
+          </section>` : ''}
+        </div>${progress()}
+      </div>`);
+    for (const el of document.querySelectorAll('[data-resume]')) {
+      el.onclick = () => saved[el.dataset.resume].resume();
+    }
+    watchIdentity(state.identity, invalidate);
+    bind('sample', () => sampleIdentity('A'));
+    const toggle = $('#requireFace');
+    const button = $('#start');
+    const label = () => { button.innerHTML = (toggle.checked ? '先核验我的身份' : '开始起草') + icon('arrow'); };
+    label();
+    toggle.onchange = () => { state.requireFace = toggle.checked; invalidate(); label(); };
+    button.onclick = () => {
+      if (!validate($('.person'))) return;
+      busy(button, async () => {
+        const { draftId, identity, requireFace, previousId } = state;
+        const inputs = document.querySelectorAll('.launch input, #sample');
+        inputs.forEach(input => { input.disabled = true; });
+        try {
+          const response = await api('draft', { draftId, identity, requireFace, previousId });
+          if (!button.isConnected) return;
+          Object.assign(state, response);
+          if (requireFace && !state.verified) return verify(edit, identify);
+          edit();
+        } finally {
+          inputs.forEach(input => { input.disabled = false; });
+        }
+      });
     };
-  } else {
-    $('#issue').onclick = async event => {
-      const button = event.currentTarget;
-      $('#back').disabled = button.disabled = true;
-      try {
-        const c = await api('contracts', draft);
-        if (!button.isConnected) return;
-        draft = {};
-        location.hash = 'contract/' + c.id;
-      } catch (error) {
-        if (!button.isConnected) return;
-        $('#back').disabled = button.disabled = false;
-        warn(error.message + ' 如发起结果不明确，请先查看合同记录。');
+  }
+
+  function verify(next, back, reason) {
+    remember(() => verify(next, back, reason));
+    screen('核验我的身份','本次仅模拟甲方核验。通过后 5 分钟内有效。',
+      `<div class="narrow"><div class="card panel">${faceControl('甲方人脸核验')}</div>
+        <div class="actions"><button id="back">返回</button><button class="primary" id="verify">开始模拟核验</button></div></div>`);
+    if (reason) warn(reason);
+    bind('back', back);
+    bind('verify', () => busy($('#verify'), async () => {
+      const button = $('#verify');
+      await api('verify', { draftId:state.draftId, outcome:$('#outcome').value });
+      if (button.isConnected) {
+        state.verified = true;
+        next();
       }
-    };
+    }));
   }
-}
 
-function list(contracts) {
-  screen('合同记录', '仅展示当前浏览器会话发起的合同。选择一份查看详情。',
-    contracts.length ? `<section class="card">${contracts.map(c =>
-      `<a class="record" href="#contract/${c.id}">
-        ${icon('file')}<div><strong>${esc(c.title)} · V${c.version}</strong>
-        <p>${esc(c.partyA)} · ${time(c.createdAt)}</p></div>${badge(c)}${icon('arrow')}</a>`).join('')}</section>`
-      : '<div class="card empty"><h2>还没有发起合同</h2><a href="#new">去发起第一份合同</a></div>',
-    '<button id="refresh">刷新</button>');
-  $('#refresh').onclick = route;
-}
-
-function linkPanel(c) {
-  if (c.status === 'expired') {
-    return '<section class="card panel"><h2>链接已过期</h2><p>如需继续签署，请重新发起。</p></section>';
+  function edit() {
+    remember(edit);
+    editor(state, identify, requestPreview);
   }
-  return `<section class="card panel">
-    <h2>${icon('copy')}乙方专用链接</h2>
-    <p>复制后在本机的隐私窗口打开。持有链接即可签署，请勿公开。</p>
-    <input id="link" readonly aria-label="乙方专用链接" value="${esc(location.origin)}/sign#${esc(c.token)}">
-    <button class="primary" id="copy">${icon('copy')}复制链接</button>
-    <p>有效至 ${time(c.expiresAt)}</p>
-    <p>等待乙方签署中，结果将自动更新。</p>
-  </section>`;
-}
-
-let poll;
-function detail(c) {
-  screen(c.result ? '签署完成' : '合同详情', `V${c.version} · 发起于 ${time(c.createdAt)}`,
-    `<div class="layout detail">${paper(c)}<aside>
-      ${c.result ? resultPanel(c) : linkPanel(c)}
-      <button id="revise">${icon('pen')}修改并重新发起</button>
-    </aside></div>`, badge(c));
-  if (c.result) showInk(c.result.signature);
-  $('#revise').onclick = () => {
-    draft = { previousId: c.id, terms: c.terms, requireFace: c.requireFace };
-    for (const key of Object.keys(sample)) draft[key] = c[key];
-    location.hash = 'new';
-  };
-  const copy = $('#copy');
-  if (!copy) return;
-  copy.onclick = async () => {
-    const link = $('#link');
-    link.select();
-    try {
-      await navigator.clipboard.writeText(link.value);
-      toast('已复制乙方专用链接');
-    } catch {
-      toast('请手动复制已选中的链接');
-    }
-  };
-  async function refresh() {
-    try {
-      const { contracts } = await api('contracts');
-      if (!copy.isConnected) return;
-      const current = contracts.find(item => item.id === c.id);
-      if (!current) return unavailable('当前会话中未找到合同。');
-      if (current.status !== 'pending') return detail(current);
-      $('#warning').hidden = true;
-    } catch {
-      if (!copy.isConnected) return;
-      warn('暂时无法获取最新签署状态，正在重试。');
-    }
-    poll = setTimeout(refresh, 4000);
+  function requestPreview() {
+    const button = $('#preview');
+    busy(button, async () => {
+      const form = $('.edit');
+      form.inert = true;
+      try {
+        const data = await api('preview', { draftId:state.draftId, content:state.content });
+        if (!button.isConnected) return;
+        Object.assign(state, data);
+        preview();
+      } catch (error) {
+        if (button.isConnected && ['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
+          verify(edit,edit,error.message);
+        } else throw error;
+      } finally { form.inert = false; }
+    });
   }
-  poll = setTimeout(refresh, 4000);
-}
 
-export async function route() {
-  clearTimeout(poll);
-  const hash = location.hash;
-  const records = hash === '#records' || hash.startsWith('#contract/');
-  $('nav').hidden = false;
-  $('#new').classList.toggle('active', !records);
-  $('#records').classList.toggle('active', records);
-  if (!records) return details();
-  app.textContent = '正在读取合同…';
-  try {
-    const { contracts } = await api('contracts');
-    if (location.hash !== hash) return;
-    if (hash === '#records') return list(contracts);
-    const contract = contracts.find(c => '#contract/' + c.id === hash);
-    if (contract) detail(contract);
-    else unavailable('当前会话中未找到合同，请检查浏览器和访问地址。');
-  } catch (error) {
-    if (location.hash === hash) unavailable(error.message);
+  function preview() {
+    remember(preview);
+    screen('预览合同','请核对全文、签署要求、备注和附件。',
+      `<div class="reading">${paper({ ...state, partyA:state.identity })}
+        <div class="actions" id="decision"><button id="back">返回修改</button>
+          <button class="primary" id="toSign">确认无误，去签字</button></div></div>`,jump('#decision','到签字区'));
+    bind('back',edit);
+    bind('toSign',sign);
   }
+
+  function sign() {
+    remember(sign);
+    screen('甲方签字','签字保存后，本版合同内容将锁定。',
+      `<div class="narrow"><section class="card panel">
+        <h2>${esc(state.content.title)}</h2><p>${esc(state.number)} · V${state.version}</p>
+        ${inkBox(state.signature)}</section>
+        <div class="actions"><button id="back">返回预览</button>
+          <button id="issue" class="primary" ${state.signature ? '' : 'disabled'}>确认签字并保存</button></div></div>`);
+    bind('back',preview);
+    bindInk(state.signature, strokes => { state.signature = strokes; sign(); });
+    const button = $('#issue');
+    button.onclick = () => busy(button, async () => {
+      const { draftId, previewId, signature } = state;
+      const controls = $('.narrow');
+      controls.inert = true;
+      try {
+        const c = await api('issue', { draftId, previewId, signature });
+        drafts.delete(draftId);
+        if (button.isConnected) location.hash = 'contract/' + c.id;
+      } catch (error) {
+        if (button.isConnected && ['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
+          verify(sign,sign,error.message);
+        } else throw error;
+      } finally { controls.inert = false; }
+    });
+  }
+  identify();
 }

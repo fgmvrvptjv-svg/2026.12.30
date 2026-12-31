@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="340" height="166" viewBox="0 0 340 166" fill="none">
   <defs>
     <linearGradient id="bg" x2=".95" y2="1">
-      <stop stop-color="#caeee6"/><stop offset="1" stop-color="#eff9f6"/>
+      <stop stop-color="#cde2ff"/><stop offset="1" stop-color="#f0f7ff"/>
     </linearGradient>
     <linearGradient id="cover" x1="0" y1="0" x2=".85" y2="1">
-      <stop stop-color="#4bbbac"/><stop offset="1" stop-color="#00665e"/>
+      <stop stop-color="#6ca5ff"/><stop offset="1" stop-color="#144ede"/>
     </linearGradient>
     <linearGradient id="ink">
       <stop stop-color="#133950"/><stop offset=".35" stop-color="#345974"/><stop offset=".65" stop-color="#19394d"/><stop offset="1" stop-color="#092335"/>
@@ -13,7 +13,7 @@
       <stop stop-color="#c68b3b"/><stop offset=".55" stop-color="#ffeaac"/><stop offset="1" stop-color="#d49c45"/>
     </linearGradient>
     <filter id="shadow" x="-60%" y="-50%" width="230%" height="230%">
-      <feDropShadow dx="1" dy="7" stdDeviation="6" flood-color="#155f5b" flood-opacity=".21"/>
+      <feDropShadow dx="1" dy="7" stdDeviation="6" flood-color="#183c91" flood-opacity=".21"/>
     </filter>
   </defs>
   <path fill="url(#bg)" d="M0 0h340v166H0z"/>
@@ -24,15 +24,15 @@
   </g>
   <g transform="translate(104 23) rotate(-13 60 75)" filter="url(#shadow)">
     <rect width="114" height="151" rx="9" fill="url(#cover)"/>
-    <path d="M9 1v148" stroke="#9ed9c9"/>
+    <path d="M9 1v148" stroke="#a3cdfa"/>
   </g>
   <g transform="translate(114 20) rotate(6 55 70)" filter="url(#shadow)">
-    <rect x="4" y="5" width="108" height="144" rx="7" fill="#c0dcd7"/>
-    <rect x="2" y="2" width="108" height="144" rx="7" fill="#e3efec"/>
+    <rect x="4" y="5" width="108" height="144" rx="7" fill="#b0cef0"/>
+    <rect x="2" y="2" width="108" height="144" rx="7" fill="#dbeaff"/>
     <rect width="108" height="144" rx="7" fill="#fff"/>
-    <rect x="30" y="18" width="48" height="6" rx="3" fill="#358c85"/>
-    <path d="M17 40h75M17 51h75M17 62h46M17 79h75M17 90h55" stroke="#c7dedb" stroke-width="4" stroke-linecap="round"/>
-    <path d="M20 124c6-10 26-30 21-18s-17 28-8 19 15-16 12-8 4-2 6-1-6 12 13-1" stroke="#148877" stroke-width="2.3" stroke-linecap="round"/>
+    <rect x="30" y="18" width="48" height="6" rx="3" fill="#1a62e8"/>
+    <path d="M17 40h75M17 51h75M17 62h46M17 79h75M17 90h55" stroke="#ccdef5" stroke-width="4" stroke-linecap="round"/>
+    <path d="M20 124c6-10 26-30 21-18s-17 28-8 19 15-16 12-8 4-2 6-1-6 12 13-1" stroke="#124fee" stroke-width="2.3" stroke-linecap="round"/>
   </g>
   <g transform="translate(251 35) rotate(34)" filter="url(#shadow)">
     <rect x="-8" width="16" height="93" rx="7" fill="url(#ink)"/>
