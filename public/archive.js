@@ -1,11 +1,13 @@
 import { $, app, api, bind, esc, icon, screen, time, unavailable, warn } from './ui.js';
 import { paper, renderInk, badge, statusText, jump } from './paper.js';
 import { showQR } from './extras.js';
-import { start, syncIssued } from './owner.js';
+import { pendingIssues, start, syncIssued } from './owner.js';
 
 export async function library() {
   app.innerHTML = '<p id="loading">正在读取合同…</p>';
   const marker = $('#loading');
+  // 在发出读取请求前记录待确认版本。签发回执可能比旧的列表快照先到达。
+  let watching = pendingIssues();
   let contracts;
   try {
     ({ contracts } = await api('contracts'));
@@ -15,7 +17,7 @@ export async function library() {
     return;
   }
   if (!marker.isConnected) return;
-  let role = contracts.some(c => c.role === 'owner') ? 'owner' : 'signer';
+  let role = watching.length || contracts.some(c => c.role === 'owner') ? 'owner' : 'signer';
   screen('我的合同','按当前浏览器的本地身份查看，归档记录不会随邀请过期。',
     `<div class="library">
       <div class="tabs"><button id="owned">我发起的</button><button id="signed">我签署的</button></div>
@@ -44,6 +46,34 @@ export async function library() {
   bind('signed', () => { role = 'signer'; draw(); });
   $('#search').oninput = $('#filter').onchange = draw;
   draw();
+
+  const list = $('#list');
+  let delay = 1000;
+  function followPending() {
+    const missing = watching.some(id => !contracts.some(c => c.role === 'owner' && c.id === id));
+    if (missing) setTimeout(refresh, delay);
+  }
+  async function refresh() {
+    if (!list.isConnected) return;
+    const pending = pendingIssues();
+    try {
+      const result = await api('contracts');
+      if (!list.isConnected) return;
+      contracts = result.contracts;
+      syncIssued(contracts);
+      watching = pending;
+      $('#warning').hidden = true;
+      draw();
+      // 未收到签发请求的草稿可能一直待核对，避免长期高频读取。
+      delay = Math.min(delay + 500, 2500);
+      followPending();
+    } catch {
+      if (!list.isConnected) return;
+      warn('暂时无法更新签发状态，正在重试。');
+      setTimeout(refresh, 2500);
+    }
+  }
+  followPending();
 }
 
 function share(c) {
@@ -59,6 +89,10 @@ function share(c) {
       '仅本机可用，请在隐私窗口打开。手机扫码需设置 LAN_HOST 为本机局域网地址后重启，并通过该地址发起。'}</p>
   </div>`;
 }
+
+// 标签页内共享。已经交给浏览器的写入无法撤回，切换合同后也要等它们结束。
+const pendingCopies = new Map();
+
 function sharing(c) {
   const hint = $('#shareHint');
   const initial = hint.textContent;
@@ -73,11 +107,23 @@ function sharing(c) {
   }
   bind('copy', async () => {
     const report = feedback('正在复制签署链接…');
+    const action = latest;
     const link = $('#link');
+    // 同一邀请连点写入的是相同内容。不同邀请必须等旧版所有写入成功或失败。
+    while ([...pendingCopies.values()].some(url => url !== c.url)) {
+      report('正在等待上一次复制完成，请稍候…');
+      await Promise.allSettled(pendingCopies.keys());
+      if (action !== latest || !link.isConnected) return;
+      report('正在复制本版签署链接…');
+    }
     link.select();
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(c.url);
-      else if (!document.execCommand('copy')) throw new Error();
+      if (navigator.clipboard) {
+        const write = navigator.clipboard.writeText(c.url);
+        pendingCopies.set(write, c.url);
+        try { await write; }
+        finally { pendingCopies.delete(write); }
+      } else if (!document.execCommand('copy')) throw new Error();
       report('已复制专用链接，尚未发送。' + (c.lan ? '限同一局域网使用。' : '仅限本机使用。'));
     } catch { report('自动复制不可用，请手动复制选中的签署链接。'); }
   });

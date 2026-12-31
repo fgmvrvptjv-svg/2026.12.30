@@ -80,6 +80,7 @@ async function api(req, res, path, store, aiMode, lanHost) {
     case '/api/draft': return send(store.draft(actor, body));
     case '/api/verify': return send(store.verifyA(actor, body));
     case '/api/preview': return send(store.preview(actor, body));
+    case '/api/issue/resolve': return send(store.resolveIssue(actor, body));
     case '/api/issue': return send(invitation(store.issue(actor, body)));
     case '/api/sign/prepare': return send(store.prepare(token, actor, body));
     case '/api/sign/finish': return send(store.finish(token, actor, body));

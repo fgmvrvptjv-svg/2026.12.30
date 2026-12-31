@@ -229,6 +229,25 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
     notFound();
   }
 
+  // 与签发使用相同的写事务。已签发时只读，否则撤销这次预览，
+  // 使仍在途的旧签发在本次提交后无法写入。核对回执丢失可以重复核对。
+  function resolveIssue(owner, body) {
+    allowFields(body, ['draftId', 'previewId']);
+    if (typeof body.previewId !== 'string' || !body.previewId) {
+      throw new ApiError(400, 'PREVIEW_REQUIRED', '请提供本次签发的预览标识。');
+    }
+    return atomic(() => {
+      const row = draftRow(owner, body.draftId);
+      if (!row) notFound();
+      if (row.issued != null) return { issued: true, contractId: row.id };
+      if (row.preview != null && row.preview !== body.previewId) {
+        throw new ApiError(409, 'PREVIEW_CHANGED', '预览已变更，本次查询未改变新预览。');
+      }
+      db.prepare('UPDATE hq_versions SET preview = NULL WHERE id = ?').run(row.id);
+      return { issued: false, contractId: row.id };
+    });
+  }
+
   function issue(owner, body) {
     allowFields(body, ['draftId', 'previewId', 'signature']);
     const signature = JSON.stringify(validateSignature(body.signature));
@@ -316,5 +335,5 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
     });
   }
 
-  return { close: () => db.close(), list, detail, draft, verifyA, preview, issue, read, prepare, finish };
+  return { close: () => db.close(), list, detail, draft, verifyA, preview, resolveIssue, issue, read, prepare, finish };
 }

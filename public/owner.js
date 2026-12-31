@@ -6,6 +6,10 @@ import { blank, editor } from './editor.js';
 // 每份工作中的草稿按独立 ID 保存，页面内导航时可以分别恢复。
 const drafts = new Map();
 
+export function pendingIssues() {
+  return Array.from(drafts.values()).filter(d => d.awaiting).map(d => d.contractId);
+}
+
 // 服务端在建草稿时预留每个版本的唯一 ID。不要按标题、系列编号或列表位置清理。
 export function syncIssued(contracts) {
   const issued = new Set(contracts.filter(c => c.role === 'owner' && !c.legacy).map(c => c.id));
@@ -20,19 +24,34 @@ export function syncIssued(contracts) {
 }
 
 function checkReceipt(d, button) {
-  const sending = d.sending;
   return busy(button, async () => {
-    const { contracts } = await api('contracts');
-    if (!button.isConnected) return;
-    syncIssued(contracts);
-    if (!drafts.has(d.draftId)) {
+    // 请求仍在等待响应时只能确认成功，列表暂时为空不能证明未签发。
+    if (d.sending) {
+      const { contracts } = await api('contracts');
+      if (!button.isConnected) return;
+      syncIssued(contracts);
+      if (drafts.has(d.draftId)) return warn('签发请求仍在处理中，请稍后再查询。');
       location.hash = 'contract/' + d.contractId;
-    } else if (sending || d.sending) {
-      warn('签发请求仍在处理中，请稍后再查询。');
-    } else {
-      d.awaiting = false;
-      d.resume();
+      return;
     }
+    const { draftId, previewId } = d;
+    try {
+      const result = await api('issue/resolve', { draftId, previewId });
+      if (!button.isConnected || result.contractId !== d.contractId) return;
+      if (result.issued) {
+        drafts.delete(draftId);
+        location.hash = 'contract/' + d.contractId;
+        return;
+      }
+      if (result.issued !== false) return;
+    } catch (error) {
+      // 仅在服务器确认未签发且本次预览已被替换时恢复，不能使用另一份预览签字。
+      if (error.code !== 'PREVIEW_CHANGED') throw error;
+    }
+    if (!button.isConnected || !drafts.has(draftId) || d.previewId !== previewId) return;
+    d.previewId = null;
+    d.awaiting = false;
+    d.resume();
   });
 }
 
@@ -137,16 +156,15 @@ export function start(source) {
     remember(edit);
     editor(state, identify, requestPreview);
   }
-  function requestPreview() {
-    const button = $('#preview');
+  function requestPreview(button = $('#preview'), next = preview) {
     busy(button, async () => {
-      const form = $('.edit');
+      const form = $('.edit') || $('.reading');
       form.inert = true;
       try {
         const data = await api('preview', { draftId:state.draftId, content:state.content });
         if (!button.isConnected) return;
         Object.assign(state, data);
-        preview();
+        next();
       } catch (error) {
         if (button.isConnected && ['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
           verify(edit,edit,error.message);
@@ -162,12 +180,13 @@ export function start(source) {
         <div class="actions" id="decision"><button id="back">返回修改</button>
           <button class="primary" id="toSign">确认无误，去签字</button></div></div>`,jump('#decision','到签字区'));
     bind('back',edit);
-    bind('toSign',sign);
+    bind('toSign', () => state.previewId ? sign() : requestPreview($('#toSign'), sign));
   }
 
   function sign() {
     remember(sign);
-    screen('甲方签字','签字保存后，本版合同内容将锁定。',
+    screen('甲方签字',state.previewId ? '签字保存后，本版合同内容将锁定。' :
+      '已确认未签发，原请求已失效。笔迹已保留，请重新核对全文后再保存。',
       `<div class="narrow"><section class="card panel">
         <h2>${esc(state.content.title)}</h2><p>${esc(state.number)} · V${state.version}</p>
         ${inkBox(state.signature)}</section>
@@ -176,18 +195,25 @@ export function start(source) {
     bind('back',preview);
     bindInk(state.signature, strokes => { state.signature = strokes; sign(); });
     const button = $('#issue');
+    if (!state.previewId) {
+      button.textContent = '重新核对全文';
+      button.onclick = preview;
+      return;
+    }
     button.onclick = () => busy(button, async () => {
       const { draftId, previewId, signature } = state;
       const controls = $('.narrow');
+      const retrying = state.awaiting;
       controls.inert = true;
       state.sending = state.awaiting = true;
+      button.textContent = '正在签发，请稍候…';
       try {
         const c = await api('issue', { draftId, previewId, signature });
         syncIssued([c]);
         if (button.isConnected) location.hash = 'contract/' + c.id;
       } catch (error) {
         if (!button.isConnected) return;
-        if (['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
+        if (!retrying && ['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
           state.awaiting = false;
           return verify(sign, sign, error.message);
         }

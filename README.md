@@ -65,3 +65,4 @@ npm.cmd run test:e2e -- e2e/rent.spec.js
 - [自测记录与新旧用例对应](docs/verification.md)
 - [浏览器复现与验收记录](docs/browser.md)
 - [ESIGN-002-FIX-01 五项整改与全量复测](docs/fix-01.md)
+- [ESIGN-002-FIX-02 签发时序、跨版本复制、租期租金与合同库复测](docs/fix-02.md)
