@@ -1,0 +1,157 @@
+html:has(dialog.pad-dialog[open]) {
+  overflow: hidden;
+}
+
+dialog.pad-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: min(940px, 100% - 24px);
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  border: 0;
+  border-radius: 18px;
+  background: #fff;
+  color: #172b42;
+  box-shadow: 0 20px 72px #102f4133;
+  padding: clamp(14px, 3vw, 24px);
+  overscroll-behavior: contain;
+}
+
+.pad-dialog::backdrop {
+  background: #12293ccc;
+}
+
+.pad-dialog .pad-heading,
+.pad-dialog .pad-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pad-dialog .pad-title {
+  font-size: 18px;
+}
+
+.pad-dialog .pad-hint {
+  display: none;
+  color: #627582;
+  font-size: 12px;
+}
+
+@media (orientation: portrait) {
+  .pad-dialog .pad-hint { display: inline; }
+}
+
+.pad-dialog .pad-paper {
+  position: relative;
+  width: min(100%, max(240px, 250dvh - 470px));
+  aspect-ratio: 5 / 2;
+  margin: 16px auto 20px;
+  border-radius: 12px;
+  background: #f7faf9;
+  box-shadow: inset 0 0 0 1px #c9dbd8;
+}
+
+.pad-dialog .pad-paper::before {
+  content: '';
+  position: absolute;
+  inset: 77% 6% auto;
+  border-bottom: 1px dashed #b7cbca;
+}
+
+.pad-dialog .pad-placeholder {
+  position: absolute;
+  top: 48%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: #899fa3;
+  font-size: clamp(18px, 3vw, 26px);
+  letter-spacing: .1em;
+  white-space: nowrap;
+}
+
+.pad-dialog .pad-canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.pad-dialog button {
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  border: 1px solid #c9dbd8;
+  border-radius: 10px;
+  color: #29475b;
+  background: white;
+  padding: 0 clamp(12px, 3vw, 24px);
+  height: 44px;
+  cursor: pointer;
+}
+
+.pad-dialog button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.pad-dialog .pad-cancel {
+  margin-left: auto;
+  padding: 0 4px;
+  height: 36px;
+  border: none;
+}
+
+.pad-dialog .pad-confirm {
+  margin-left: auto;
+  color: #fff;
+  border-color: #087d71;
+  background: #087d71;
+  font-weight: 600;
+}
+
+.pad-dialog button:enabled:hover {
+  filter: brightness(.94);
+}
+
+.pad-dialog .pad-error {
+  color: #b53726;
+  font-size: 14px;
+}
+
+.pad-dialog .pad-error:not(:empty) {
+  margin-bottom: 8px;
+}
+
+@media (orientation: landscape) and (max-height: 560px) {
+  dialog.pad-dialog {
+    width: 100%;
+    max-height: none;
+    height: 100dvh;
+    padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+             max(8px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    border-radius: 0;
+  }
+
+  .pad-dialog .pad-paper {
+    width: min(100%, max(220px, (100dvh - 112px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * 2.5));
+    margin: 8px auto;
+  }
+
+  .pad-dialog .pad-error {
+    position: absolute;
+    top: max(16px, env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+}
