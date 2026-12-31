@@ -117,7 +117,7 @@ export function editor(state, back, preview) {
   function refresh() {
     $('#count').textContent = d.terms.length + ' / 10000';
     if (lease) $('#rentHint').textContent = rentClause(d);
-    $('.live').innerHTML = paper({ ...state, partyA:state.identity });
+    $('.live').innerHTML = paper(state);
   }
   const form = $('.form');
   form.addEventListener('paste', bulkInput);

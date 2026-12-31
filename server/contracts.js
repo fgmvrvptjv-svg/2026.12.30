@@ -16,6 +16,16 @@ function conflict() {
   throw new ApiError(409, 'SIGNED_CONFLICT', '这份合同已签字，本次提交未生效。请查看已保存的合同。');
 }
 
+function identityChanged(row) {
+  const error = new ApiError(409, 'IDENTITY_CHANGED', '甲方资料已变更，请重新核对本人信息和核验选项，再确认合同并签字。');
+  error.identityVersion = row.identity_version;
+  throw error;
+}
+
+function checkIdentityVersion(row, { identityVersion = 0 }) {
+  if (identityVersion !== row.identity_version) identityChanged(row);
+}
+
 function status(completed, expires, time) {
   return completed ? 'signed' : expires <= time ? 'expired' : 'pending';
 }
@@ -47,6 +57,7 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
       id TEXT PRIMARY KEY, owner TEXT NOT NULL, draft_id TEXT NOT NULL, previous_id TEXT,
       number TEXT NOT NULL, version INTEGER NOT NULL, identity TEXT NOT NULL,
       fingerprint TEXT NOT NULL, require_face INTEGER NOT NULL, verified INTEGER, mode TEXT,
+      identity_version INTEGER NOT NULL DEFAULT 0,
       preview TEXT, title TEXT, token TEXT UNIQUE, issued INTEGER, expires INTEGER, signature TEXT,
       UNIQUE(owner, draft_id), UNIQUE(number, version)
     ) STRICT;
@@ -65,6 +76,12 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS hq_by_signer ON hq_completed(signer);
   `);
+  // 已有合同使用兼容版本 0。只加列，不回填或重写历史签署资料。
+  atomic(() => {
+    if (!db.prepare('PRAGMA table_info(hq_versions)').all().some(col => col.name === 'identity_version')) {
+      db.exec('ALTER TABLE hq_versions ADD COLUMN identity_version INTEGER NOT NULL DEFAULT 0');
+    }
+  });
   const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contracts'").get();
   const oldQuery = 'SELECT c.*, s.result FROM contracts c LEFT JOIN signatures s ON s.contract = c.id';
 
@@ -106,13 +123,14 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
   function draftInfo(row) {
     return {
       draftId: row.draft_id, contractId: row.id, number: row.number, version: row.version, faceMode: provider.mode,
+      identityVersion: row.identity_version, partyA: JSON.parse(row.identity), requireFace: Boolean(row.require_face),
       verified: verified(row, now()), previewId: row.preview,
     };
   }
 
-  function draft(owner, body) {
+  function draft(owner, body, { allowLegacyEdit = true } = {}) {
     const { fingerprint, identity } = validateDraft(body);
-    const { draftId, requireFace, previousId = null } = body;
+    const { draftId, requireFace, previousId = null, identityVersion = 0 } = body;
     return atomic(() => {
       const existing = draftRow(owner, draftId);
       if (existing) {
@@ -120,10 +138,17 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
         if (existing.previous_id !== previousId) {
           throw new ApiError(409, 'DRAFT_SOURCE', '修订来源已变更，请另建草稿。');
         }
-        if (existing.fingerprint !== fingerprint || existing.require_face !== Number(requireFace)) {
+        const changed = existing.fingerprint !== fingerprint || existing.require_face !== Number(requireFace);
+        // 只允许旧版同步调用按调用顺序更新。无版本的 HTTP 请求只能初建和原样重试。
+        const legacyEdit = identityVersion === 0 && allowLegacyEdit;
+        if (identityVersion < existing.identity_version ||
+            (identityVersion === existing.identity_version && changed && !legacyEdit)) {
+          identityChanged(existing);
+        }
+        if (changed || identityVersion > existing.identity_version) {
           db.prepare(`UPDATE hq_versions SET identity = ?, fingerprint = ?, require_face = ?,
-            preview = NULL, verified = NULL, mode = NULL WHERE id = ?`)
-            .run(JSON.stringify(identity), fingerprint, Number(requireFace), existing.id);
+            identity_version = ?, preview = NULL, verified = NULL, mode = NULL WHERE id = ?`)
+            .run(JSON.stringify(identity), fingerprint, Number(requireFace), identityVersion, existing.id);
         }
       } else {
         const id = randomUUID();
@@ -137,18 +162,19 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
           version = db.prepare('SELECT MAX(version) + 1 AS next FROM hq_versions WHERE number = ?').get(number).next;
         }
         db.prepare(`INSERT INTO hq_versions
-          (id, owner, draft_id, previous_id, number, version, identity, fingerprint, require_face)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, draftId, previousId,
-          number, version, JSON.stringify(identity), fingerprint, Number(requireFace));
+          (id, owner, draft_id, previous_id, number, version, identity, fingerprint, require_face, identity_version)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, draftId, previousId,
+          number, version, JSON.stringify(identity), fingerprint, Number(requireFace), identityVersion);
       }
       return draftInfo(draftRow(owner, draftId));
     });
   }
 
   function verifyA(owner, body) {
-    allowFields(body, ['draftId', 'outcome']);
+    allowFields(body, ['draftId', 'identityVersion', 'outcome']);
     const failure = atomic(() => {
       const row = editable(owner, body.draftId);
+      checkIdentityVersion(row, body);
       if (!row.require_face) throw new ApiError(409, 'NOT_REQUIRED', '本合同无需核验。');
       db.prepare('UPDATE hq_versions SET verified = NULL, mode = NULL WHERE id = ?').run(row.id);
       try {
@@ -165,9 +191,10 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
   }
 
   function preview(owner, body) {
-    allowFields(body, ['draftId', 'content']);
+    allowFields(body, ['draftId', 'identityVersion', 'content']);
     return atomic(() => {
       const row = editable(owner, body.draftId);
+      checkIdentityVersion(row, body);
       requireA(row);
       const content = validateContent(body.content);
       validateImages(content.images);
@@ -232,7 +259,7 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
   // 与签发使用相同的写事务。已签发时只读，否则撤销这次预览，
   // 使仍在途的旧签发在本次提交后无法写入。核对回执丢失可以重复核对。
   function resolveIssue(owner, body) {
-    allowFields(body, ['draftId', 'previewId']);
+    allowFields(body, ['draftId', 'identityVersion', 'previewId']);
     if (typeof body.previewId !== 'string' || !body.previewId) {
       throw new ApiError(400, 'PREVIEW_REQUIRED', '请提供本次签发的预览标识。');
     }
@@ -240,6 +267,7 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
       const row = draftRow(owner, body.draftId);
       if (!row) notFound();
       if (row.issued != null) return { issued: true, contractId: row.id };
+      checkIdentityVersion(row, body);
       if (row.preview != null && row.preview !== body.previewId) {
         throw new ApiError(409, 'PREVIEW_CHANGED', '预览已变更，本次查询未改变新预览。');
       }
@@ -249,15 +277,17 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
   }
 
   function issue(owner, body) {
-    allowFields(body, ['draftId', 'previewId', 'signature']);
+    allowFields(body, ['draftId', 'identityVersion', 'previewId', 'signature']);
     const signature = JSON.stringify(validateSignature(body.signature));
     return atomic(() => {
       const row = draftRow(owner, body.draftId);
       if (!row) notFound();
       if (row.issued != null) {
-        if (row.preview !== body.previewId || row.signature !== signature) conflict();
+        if (row.preview !== body.previewId || row.signature !== signature ||
+            row.identity_version !== (body.identityVersion ?? 0)) conflict();
         return detail(owner, null, row.id);
       }
+      checkIdentityVersion(row, body);
       requireA(row);
       if (!row.preview || row.preview !== body.previewId) {
         throw new ApiError(409, 'PREVIEW_REQUIRED', '请重新核对最新合同全文后再签字。');
