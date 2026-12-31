@@ -5,13 +5,16 @@ export function validDate(value) {
 }
 
 const range = /(?<!\d)(\d{4}([.-])\d{2}\2\d{2})\s*(?:-|至)\s*(\d{4}([.-])\d{2}\4\d{2})(?!\d)/g;
+const rentAfterDate = /^\s+\d{1,10}(?:\.\d{1,2})?\s*元/;
 
 export function sensitive(text) {
   const normalized = text.normalize('NFKC');
-  // 仅在两个有效日历日期间保留分界。两端的数字仍参与长串检查。
-  const separated = normalized.replace(range, (_, from, _separator, to) => {
+  const separated = normalized.replace(range, (match, from, _separator, to, _endSeparator, offset) => {
     const valid = validDate(from.replaceAll('.', '-')) && validDate(to.replaceAll('.', '-'));
-    return from + (valid ? '至' : '') + to;
+    if (!valid) return from + to;
+    // 仅为有效租期后以空白分隔的元金额保留边界，金额本身仍完整参与长数字检查。
+    const rent = rentAfterDate.test(normalized.slice(offset + match.length));
+    return from + '至' + to + (rent ? '，' : '');
   });
   const compact = separated.replace(/[\s().-]/g, '');
   return /\d{11}|身份证|证件号|手机号|联系电话|人脸|签名|data:|base64|https?:|[<>]/i.test(compact);
