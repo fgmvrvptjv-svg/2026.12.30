@@ -47,9 +47,14 @@ function date(value, label) {
   return value;
 }
 
+export function validMoney(value, zeroAllowed = false) {
+  return typeof value === 'string' && /^(0|[1-9]\d{0,9})(\.\d{1,2})?$/.test(value)
+    && (zeroAllowed || Number(value) > 0);
+}
+
 function money(value, label, zeroAllowed = false) {
   text(value, label, 13);
-  check(/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/.test(value) && (zeroAllowed || Number(value) > 0),
+  check(validMoney(value, zeroAllowed),
     label + (zeroAllowed ? '不能为负' : '应大于零') + '，整数部分最多 10 位，最多保留两位小数。');
   return value;
 }

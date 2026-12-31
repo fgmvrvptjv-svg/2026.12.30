@@ -105,7 +105,7 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
 
   function draftInfo(row) {
     return {
-      draftId: row.draft_id, number: row.number, version: row.version, faceMode: provider.mode,
+      draftId: row.draft_id, contractId: row.id, number: row.number, version: row.version, faceMode: provider.mode,
       verified: verified(row, now()), previewId: row.preview,
     };
   }

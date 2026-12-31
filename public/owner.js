@@ -6,6 +6,36 @@ import { blank, editor } from './editor.js';
 // 每份工作中的草稿按独立 ID 保存，页面内导航时可以分别恢复。
 const drafts = new Map();
 
+// 服务端在建草稿时预留每个版本的唯一 ID。不要按标题、系列编号或列表位置清理。
+export function syncIssued(contracts) {
+  const issued = new Set(contracts.filter(c => c.role === 'owner' && !c.legacy).map(c => c.id));
+  for (const d of drafts.values()) {
+    if (!issued.has(d.contractId)) continue;
+    drafts.delete(d.draftId);
+    const entry = document.querySelector(`[data-check="${d.draftId}"]`);
+    if (entry) {
+      entry.outerHTML = `<p>合同已签发，<a href="#contract/${d.contractId}">查看原件或修订</a></p>`;
+    }
+  }
+}
+
+function checkReceipt(d, button) {
+  const sending = d.sending;
+  return busy(button, async () => {
+    const { contracts } = await api('contracts');
+    if (!button.isConnected) return;
+    syncIssued(contracts);
+    if (!drafts.has(d.draftId)) {
+      location.hash = 'contract/' + d.contractId;
+    } else if (sending || d.sending) {
+      warn('签发请求仍在处理中，请稍后再查询。');
+    } else {
+      d.awaiting = false;
+      d.resume();
+    }
+  });
+}
+
 function progress() {
   return `<aside class="guide card">
     <img src="/contract.svg" alt="">
@@ -31,6 +61,8 @@ export function start(source) {
 
   function identify() {
     const saved = Array.from(drafts.values()).reverse().filter(d => d !== state);
+    const ready = saved.filter(d => !d.awaiting);
+    const checking = saved.filter(d => d.awaiting);
     screen(state.previousId ? '修订合同' : '发起签署',state.source || '只需填写您的信息，乙方将在收到邀请后自行填写。',
       `<div class="launch">
         <div>
@@ -42,14 +74,21 @@ export function start(source) {
             <input type="checkbox" role="switch" id="requireFace" ${state.requireFace ? 'checked' : ''}></label>
           <p class="hint">${icon('shield')}仅供演示，请使用虚构资料。证件格式校验不代表实名。</p>
           <div class="actions"><button class="primary" id="start"></button></div>
-          ${saved.length ? `<section class="saved"><h3>当前标签页的草稿</h3>
-            ${saved.map((d,i) => `<button ${i ? '' : 'id="continue"'} data-resume="${i}">
+          ${checking.length ? `<section class="saved">
+            ${checking.map(d => `<button data-check="${d.draftId}">
+              <span>${esc(d.content.title)}</span>查询签发结果 →</button>`).join('')}
+          </section>` : ''}
+          ${ready.length ? `<section class="saved"><h3>当前标签页的草稿</h3>
+            ${ready.map((d,i) => `<button ${i ? '' : 'id="continue"'} data-resume="${i}">
               <span>${d.previousId ? '修订' : '新建'} · ${esc(d.content.title || '未命名合同')}</span>继续草稿 →</button>`).join('')}
           </section>` : ''}
         </div>${progress()}
       </div>`);
     for (const el of document.querySelectorAll('[data-resume]')) {
-      el.onclick = () => saved[el.dataset.resume].resume();
+      el.onclick = () => ready[el.dataset.resume].resume();
+    }
+    for (const el of document.querySelectorAll('[data-check]')) {
+      el.onclick = () => checkReceipt(drafts.get(el.dataset.check), el);
     }
     watchIdentity(state.identity, invalidate);
     bind('sample', () => sampleIdentity('A'));
@@ -141,15 +180,32 @@ export function start(source) {
       const { draftId, previewId, signature } = state;
       const controls = $('.narrow');
       controls.inert = true;
+      state.sending = state.awaiting = true;
       try {
         const c = await api('issue', { draftId, previewId, signature });
-        drafts.delete(draftId);
+        syncIssued([c]);
         if (button.isConnected) location.hash = 'contract/' + c.id;
       } catch (error) {
-        if (button.isConnected && ['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
-          verify(sign,sign,error.message);
-        } else throw error;
-      } finally { controls.inert = false; }
+        if (!button.isConnected) return;
+        if (['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
+          state.awaiting = false;
+          return verify(sign, sign, error.message);
+        }
+        // 网络失败不代表服务端没有写入。查明之前只允许原样重试，禁止修改原笔迹或正文。
+        $('#write').disabled = true;
+        const back = $('#back');
+        back.textContent = '查询签发结果';
+        back.onclick = async () => {
+          button.disabled = true;
+          try { await checkReceipt(state, back); }
+          finally { button.disabled = false; }
+        };
+        button.textContent = '原样重试';
+        warn(error.message + ' 请查询签发结果或原样重试。');
+      } finally {
+        state.sending = false;
+        controls.inert = false;
+      }
     });
   }
   identify();

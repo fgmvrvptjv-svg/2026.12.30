@@ -64,3 +64,4 @@ npm.cmd run test:e2e -- e2e/rent.spec.js
 - [附件、二维码与 AI 接入约定](docs/services.md)
 - [自测记录与新旧用例对应](docs/verification.md)
 - [浏览器复现与验收记录](docs/browser.md)
+- [ESIGN-002-FIX-01 五项整改与全量复测](docs/fix-01.md)
