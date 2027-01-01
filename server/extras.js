@@ -48,7 +48,7 @@ export function validateImages(images) {
 // 仅接收服务端已确认属于甲方的邀请。矩阵与 PNG 均在本机内存生成。
 export async function qrDataURL(url) {
   if (typeof url !== 'string' || url.length > 256 ||
-      !/^https?:\/\/[a-z0-9.:-]+\/sign#[\w-]{43}$/i.test(url)) {
+      !/^https?:\/\/[a-z0-9.:-]+\/(?:sign#|#join\/)[\w-]{43}$/i.test(url)) {
     throw new ApiError(400, 'INVALID_LINK', '请使用有效的乙方专用邀请。');
   }
   const code = qrcode(0, 'M');

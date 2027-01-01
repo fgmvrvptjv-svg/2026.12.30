@@ -1,0 +1,105 @@
+/* 个人版模板共用表单。窄容器也保持日期、金额和单位在同一行。 */
+.catalog-fields,.catalog-paper { min-width:0; container-type:inline-size; overflow-wrap:anywhere; }
+.catalog-fields { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); color:#223536; }
+.catalog-fields .cat-section {
+  border-radius:10px; background:white; padding:1px 16px;
+  box-shadow:0 2px 11px #163f3910;
+}
+.catalog-fields .cat-section h3 {
+  margin:0; font-size:15px; font-weight:600; padding:14px 0 10px; line-height:1.45; color:#233837;
+}
+.cat-section .cat-unit { border-top:1px solid #edf1f0; }
+.cat-row { display:flex; gap:10px; align-items:center; min-height:52px; }
+.cat-row label { flex:0 0 6em; font-size:14px; color:#5d696a; }
+.cat-row span { color:#334140; font-size:14px; white-space:nowrap; }
+.cat-row :is(input,select,textarea) {
+  flex:1; min-width:0; width:100%; min-height:44px; height:auto; padding:8px 1px;
+  margin:0; border:0; border-radius:0; color:#142423; font:inherit; font-size:16px;
+  background-color:white; box-shadow:none; scroll-margin-block:100px;
+}
+.cat-row select { cursor:pointer; text-overflow:ellipsis; }
+.cat-row input[type="date"] { text-align:left; appearance:none; }
+.cat-row :is(input,select,textarea):focus { outline:0; box-shadow:inset 0 -2px #01a99b; }
+.cat-row :is(input,textarea)::placeholder,.cat-row select:invalid { color:#98a5a4; }
+.cat-row.cat-switch input {
+  flex:0 0 48px; margin-left:auto; appearance:none; width:48px; padding:3px; height:27px; min-height:0;
+  border-radius:18px; background:#c6cfce; transition:background .15s; cursor:pointer;
+}
+.cat-row.cat-switch input:before { display:block; content:""; background:white; width:21px; height:21px; border-radius:100%; transition:transform .15s; }
+.cat-row.cat-switch input:checked { background:#06aa9e; }
+.cat-row.cat-switch input:checked:before { transform:translateX(21px); }
+.cat-row.cat-switch input:focus-visible { outline:2px solid #04554c; outline-offset:2px; }
+.cat-row.cat-switch label { flex:1; cursor:pointer; }
+.cat-row.cat-paragraph { display:block; padding-top:12px; }
+.cat-row.cat-paragraph textarea {
+  display:block; line-height:1.6; max-height:55dvh; padding:7px 0; margin-top:3px; resize:vertical;
+}
+.cat-unit small { display:block; color:#148276; font-size:12px; line-height:1.5; padding:0 0 10px; }
+.cat-unit small.cat-error { color:#bc3a20; font-size:13px; }
+.cat-unit .cat-count { text-align:right; color:#778784; }
+.cat-entry { padding:10px 12px 3px; background:#f4f9f8; border-radius:6px; margin:6px 0; }
+.cat-entry input { background-color:transparent; }
+.cat-entry>div:first-child,.cat-total { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:14px; }
+.cat-entry button,.cat-total button {
+  background:none; color:#008578; font-size:14px; padding:0; min-height:40px; border:0;
+}
+.cat-entry button { color:#bc3a20; }
+.catalog-fields .cat-risk {
+  font-size:13px; line-height:1.65; background:#fff7e6; color:#865511; margin:0; padding:10px 13px; border-radius:8px;
+}
+.catalog-fields [hidden] { display:none!important; }
+@container (max-width:350px) {
+  .catalog-fields .cat-section { padding-inline:12px; }
+  .cat-row label { flex-basis:5.5em; font-size:13px; }
+  .cat-row { gap:5px; }
+  .cat-entry { padding-inline:6px; }
+}
+/* 白纸用于模板预览、起草旁栏、全屏核对和签后阅读。 */
+.catalog-paper {
+  --print:#232928; --grey:#5e6868;
+  width:100%; padding:clamp(18px,4.3vw,42px); background:white; border-radius:3px; color:var(--print);
+  line-height:1.86; font:15px/1.86 "Songti SC","SimSun","Microsoft YaHei",serif;
+  text-align:left; font-variant-numeric:tabular-nums;
+}
+.catalog-paper h2 { display:block; margin:4px 0 26px; text-align:center; line-height:1.5; font-weight:700; font-size:22px; letter-spacing:.04em; color:var(--print); }
+.catalog-paper:is([data-type="loan"],[data-type="receipt"]) h2 {
+  padding-bottom:12px; margin-bottom:18px; color:#00867b; border-bottom:2px solid #37bdb0;
+}
+.catalog-paper[data-type="receipt"] h2 { border-bottom-style:dotted; }
+.catalog-paper h3 { display:block; font-size:16px; line-height:1.7; margin:21px 0 6px; font-weight:700; color:var(--print); }
+.catalog-paper p,.catalog-paper .cat-copy,.catalog-paper .cat-loan>div { font:inherit; color:inherit; margin:4px 0; white-space:pre-wrap; }
+.catalog-paper .cat-copy { margin:25px 0; }
+.catalog-paper small { display:block; color:var(--grey); font-size:13px; line-height:1.7; }
+.catalog-paper .cat-person {
+  display:grid; grid-template-columns:minmax(4.5em,auto) minmax(0,1fr); gap:10px; margin:9px 0;
+  padding:0 0 8px; border-bottom:1px solid #e6ebeb;
+}
+.catalog-paper dl { display:grid; grid-template-columns:6em minmax(0,1fr); row-gap:4px; margin:0; }
+.catalog-paper dt { color:var(--grey); }
+.catalog-paper dd { margin:0; white-space:pre-wrap; }
+.catalog-paper .cat-loan { margin-top:20px; }
+.catalog-paper .cat-loan p { text-indent:2em; margin:8px 0; }
+.catalog-paper .cat-loan strong { font-size:1.07em; border-bottom:1px solid currentColor; }
+.catalog-paper .cat-ledger { margin:10px 0; border:1px solid #d9e1df; }
+.cat-ledger>div { display:grid; grid-template-columns:7em 1fr 6em; padding:6px; gap:8px; font-size:13px; }
+.cat-ledger>div+div { border-top:1px solid #d9e1df; }
+.cat-ledger>div>:last-child { text-align:right; }
+.catalog-paper .cat-signatures { display:flex; flex-wrap:wrap; gap:15px; justify-content:flex-end; margin-top:30px; break-inside:avoid; }
+.catalog-paper .cat-signatures>div { flex:1 1 42%; min-width:0; max-width:50%; }
+.catalog-paper .cat-signatures>div>div { display:grid; min-height:65px; align-items:center; margin-top:5px; border-bottom:1px solid #cdd4d3; }
+.catalog-paper .cat-signatures span { text-align:center; font-size:13px; color:#889593; }
+.catalog-paper .cat-signatures canvas { display:block; max-width:100%; }
+.catalog-paper .cat-pictures { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.catalog-paper .cat-pictures button { padding:0; border:0; border-radius:0; }
+.catalog-paper .cat-pictures img { height:auto; width:100%; max-height:220px; object-fit:contain; }
+.catalog-paper .cat-declarant { text-align:right; }
+@container (max-width:390px) {
+  .catalog-paper h2 { font-size:20px; margin-bottom:18px; }
+  .catalog-paper .cat-person { display:block; }
+  .cat-ledger>div { grid-template-columns:6em 1fr 5em; gap:4px; font-size:12px; }
+}
+@media print {
+  .catalog-paper { container-type:normal; padding:0; }
+  .catalog-paper h3 { break-after:avoid; }
+  .catalog-paper .cat-pictures img { max-height:none; }
+}

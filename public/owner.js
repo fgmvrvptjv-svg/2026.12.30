@@ -87,7 +87,7 @@ export function start(source) {
   compose(source.content.type, source);
 }
 
-function compose(type, source, role) {
+export function compose(type, source, role) {
   const complaint = type === 'complaint';
   const receipt = type === 'receipt';
   const content = blank(type);

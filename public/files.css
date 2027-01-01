@@ -1,0 +1,54 @@
+.file-box { --fq:#00877e; color:#152f33; width:100%; min-width:0; line-height:1.55; font-weight:400; font-size:14px; text-align:left; overflow-wrap:anywhere }
+.file-box { box-sizing:border-box; border-radius:13px; padding:14px; background:white }
+.file-box > h3:first-child { margin-top:0 }
+body:has(main .file-box :is(input,select):focus) .dock { position:fixed; margin-top:0 }
+.file-box h3 { font-size:16px; margin:14px 0 8px; line-height:1.5 }
+.file-box small { display:block; margin:7px 0 12px; color:#5a7171; font-size:13px }
+.file-pick,.file-tools,.file-presets,.file-box .file-sheet footer { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 0 }
+.file-box .file-pick label { position:relative; overflow:hidden; text-align:center; flex:1; color:var(--fq); background:#effaf8; border:1px dashed #6dc1b7; border-radius:10px; min-height:50px; display:grid; place-items:center; cursor:pointer; padding:12px 4px }
+.file-pick label:focus-within { outline:2px solid var(--fq) }
+.file-pick label:hover,.file-box button:not(:disabled):hover { filter:brightness(.96) }
+.file-pick label:has(:disabled) { opacity:.6 }
+.file-box .file-pick input { display:block; position:absolute; inset:0; opacity:0; width:100%; height:100%; cursor:pointer; margin:0 }
+.file-progress { color:#845420; font-size:13px; outline:none }
+.file-box button,.file-box select { position:static; background:#e9f8f6; color:var(--fq); border:0; border-radius:7px; padding:6px 10px; font:inherit; cursor:pointer; min-height:34px; width:auto; max-width:100%; margin:0; flex:none; line-height:1.4; box-shadow:none; white-space:normal }
+.file-box button:disabled { cursor:default; opacity:.5 }
+.file-box select { background:#f2f5f5; color:#2f4242; appearance:auto }
+.file-box .file-tools { font-size:13px; gap:5px }
+.file-tools details summary { color:var(--fq); padding:5px 7px; cursor:pointer }
+.file-tools details button { display:block; margin:4px 0 }
+.file-box .file-scroll { height:auto; max-height:68vh; max-height:68dvh; overflow:auto; border:1px solid #e0ebea; background:#edf2f2; padding:7px; border-radius:9px; min-width:0; max-width:100% }
+.file-stack { min-width:100%; width:100% }
+.file-box .file-sheet { background:white; width:100%; border-radius:4px; margin:0 0 10px; padding:0; position:static; box-shadow:0 1px 4px #1b515411 }
+.file-box .file-sheet:last-child { margin-bottom:0 }
+.file-box .file-sheet header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 8px; background:#f9fbfb; border-bottom:1px solid #e6f1f1; color:#5f7474; font-size:12px; position:static; height:auto; line-height:1.5 }
+.file-box .file-sheet header span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.file-box .file-sheet header b { flex:none; font-weight:500 }
+.file-box .file-sheet footer { position:static; justify-content:flex-end; padding:6px; font-size:12px; background:#f9fbfb }
+.file-paper { position:relative; width:100%; background:white; overflow:hidden; container-type:inline-size }
+.file-box .file-paper img { display:block; width:100%; max-width:none; margin:0; object-fit:fill; border-radius:0; user-select:none; pointer-events:none; outline:1px dashed #d9e8e5 }
+.file-box .file-zone { position:absolute; display:grid; place-items:center; line-height:1; touch-action:none; user-select:none; cursor:grab; white-space:nowrap; overflow:hidden; font-size:clamp(9px,3cqw,18px); color:#087b72; border-radius:3px; border:1px dashed #44b7a5; background:#ccefe6be; padding:0; min-height:0; margin:0 }
+.file-box .file-zone[data-role="0"] { background:#fcf0d3c7; color:#8f6212; border-color:#c69834 }
+.file-box .file-zone.active,.file-box .file-zone.my:not(.ink) { outline:2px solid var(--fq); outline-offset:1px; z-index:1 }
+.file-box .file-zone:active { cursor:grabbing }
+.file-box div.file-zone { cursor:auto; touch-action:auto }
+.file-box .file-zone.ink { background:transparent; border:0 }
+.file-box .file-zone svg { display:block; width:100%; height:100% }
+.file-box .file-presets { margin-top:4px; font-size:13px }
+.file-box .file-presets button:first-child { background:#fff5de; color:#93630e }
+.file-adjust { border-top:1px solid #e7eeee; padding:5px 0; font-size:13px }
+.file-box button:is([data-file=delete],[data-file=remove]) { color:#b74333; background:#fff1ed }
+.file-box .file-adjust label { display:flex; gap:10px; align-items:center; padding:0; margin:0; color:#476262 }
+.file-box .file-adjust input[type=range] { display:block; flex:1; min-width:0; height:30px; padding:0; margin:0; appearance:auto; accent-color:var(--fq) }
+.file-box .file-check { display:flex; gap:9px; align-items:flex-start; color:#496160; font-size:13px; line-height:1.6; padding:10px 0; cursor:pointer }
+.file-box .file-check input { width:18px; height:18px; flex:none; margin:2px 0 0; appearance:auto; accent-color:var(--fq) }
+@media (max-width:480px) {
+  .file-box .file-tools { font-size:12px }
+  .file-box .file-tools :is(select,button) { padding:5px 7px }
+}
+@media print {
+  .file-box :is(.file-tools,small) { display:none }
+  .file-box .file-scroll { overflow:visible; max-height:none; border:0; padding:0 }
+  .file-stack { width:100%!important }
+  .file-sheet { break-inside:avoid-page }
+}

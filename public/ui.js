@@ -29,7 +29,7 @@ export function icon(name) {
 export async function api(path, body, token) {
   const headers = { 'X-Actor': await participant };
   if (token) headers.Authorization = 'Bearer ' + token;
-  const options = { headers, signal: AbortSignal.timeout(15000) };
+  const options = { headers, signal: AbortSignal.timeout(path === 'convert' ? 75000 : 15000) };
   if (body) {
     headers['Content-Type'] = 'application/json';
     options.method = 'POST';
@@ -43,7 +43,7 @@ export async function api(path, body, token) {
     throw new Error('连接本地服务失败，请检查服务状态后重试。');
   }
   if (!response.ok) throw Object.assign(new Error(data.error), {
-    code: data.code, identityVersion: data.identityVersion,
+    code: data.code, identityVersion: data.identityVersion, issuedId: data.issuedId,
   });
   return data;
 }
@@ -88,7 +88,7 @@ export function randomId() {
     return (c === 'x' ? n : (n & 3) | 8).toString(16);
   });
 }
-const participant = new Promise((resolve, reject) => {
+export const participant = new Promise((resolve, reject) => {
   const request = indexedDB.open('heqian', 1);
   request.onupgradeneeded = () => request.result.createObjectStore('identity');
   request.onerror = reject;

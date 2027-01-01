@@ -255,3 +255,12 @@ footer { text-align:center; color:#6a7993; padding:28px 18px; font-size:13px }
   .switch svg { display:none }
   .switch small { font-size:11px }
 }
+
+/* 已签历史文书和本人起诉状继续使用旧版排版。 */
+html.mint{--blue:#049e91;--ink:#173936;--line:#dfedeb;--light:#ddf6f1;background:#eff5f4}
+.mint header{background:#06a69a}
+.mint header :is(.brand,nav a,nav .active){color:white}
+.mint nav .active:after{background:white}
+.mint .local{color:white;background:#038d83}
+.mint .primary,.mint .pad-confirm{background:#049f92}
+.mint input:focus,.mint textarea:focus{border-color:#049f92}

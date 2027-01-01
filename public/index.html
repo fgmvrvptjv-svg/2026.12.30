@@ -3,25 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-  <title>合签 · 电子合同</title>
+  <meta name="theme-color" content="#06aca0">
+  <title>合签 · 个人版</title>
   <link rel="icon" href="/mark.svg">
-  <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/pad.css">
   <link rel="stylesheet" href="/extras.css">
-  <link rel="stylesheet" href="/fields.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="/personal.css">
+  <link rel="stylesheet" href="/catalog.css">
+  <link rel="stylesheet" href="/files.css">
+  <link rel="stylesheet" href="/profile.css">
+  <script type="module" src="/personal.js"></script>
 </head>
 <body>
-  <header><div class="bar wrap">
-    <div class="brand"><img src="/mark.svg" alt="" width="36" height="36">合签</div>
-    <nav aria-label="合签">
-      <a href="/#new" id="new">发起签署</a>
-      <a href="/#records" id="records">我的合同</a>
-    </nav>
-    <span class="local">本地演示</span>
-  </div></header>
-  <main class="wrap" id="app" tabindex="-1">正在加载…</main>
-  <footer>仅供本地演示，请使用虚构信息。未进行真实身份认证，不具备正式签约效力。</footer>
+  <header id="top"></header>
+  <main id="app" tabindex="-1">正在加载合签…</main>
+  <nav id="tabs" aria-label="主菜单"></nav>
   <div id="toast" role="status" hidden></div>
 </body>
 </html>

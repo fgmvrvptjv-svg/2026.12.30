@@ -1,5 +1,5 @@
 import { $ } from './ui.js';
-import { start } from './owner.js';
+import { start, compose } from './owner.js';
 import { openContract } from './sign.js';
 import { library, detail } from './archive.js';
 
@@ -22,18 +22,27 @@ function route() {
   const records = hash === '#records' || hash.startsWith('#contract/');
   $('#new').classList.toggle('active', !records);
   $('#records').classList.toggle('active', records);
-  if (hash === '#records') library();
+  if (hash === '#complaint') compose('complaint');
+  else if (hash === '#records') library();
   else if (records) detail(hash.slice(10));
   else start();
 }
 
+if (location.pathname === '/classic') {
+  $('#new').href = '/';
+  $('#new').textContent = '首页';
+  $('#records').href = '/#folder';
+  $('#records').textContent = '文件夹';
+  document.documentElement.classList.add('mint');
+}
 if (location.pathname.startsWith('/sign')) {
+  document.documentElement.classList.add('mint');
   window.addEventListener('hashchange', () => location.reload());
   openContract(location.hash.slice(1));
 } else {
   for (const link of document.querySelectorAll('nav a')) {
     link.onclick = event => {
-      if (link.hash === location.hash) {
+      if (link.pathname === location.pathname && link.hash === location.hash) {
         event.preventDefault();
         route();
       }
