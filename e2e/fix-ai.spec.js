@@ -14,6 +14,7 @@ test('A01 · 超时不显示中止备用候选，清除上次确认入口，重�
     }
     return amount(description === '重试' ? '601.15' : '180.20');
   } });
+  await owner.locator('#general').click();
   await identity(owner);
   const title = '示例合同手填标题';
   await owner.locator('#title').fill(title);
@@ -40,6 +41,7 @@ test('A02 · 三种合法金额逐项预览，确认只补空白，保留原金�
   await app.restart({ aiMode: ({ description }) => ({
     fields: { title: '候选标题', amount: amounts[Number(description)] }, missing: [],
   }) });
+  await owner.locator('#general').click();
   await identity(owner);
   const title = '虚构金额测试';
   await owner.locator('#title').fill(title);
@@ -62,8 +64,8 @@ test('A03 · 替身预览点分、横线和至的租期原文，混入敏感资�
   await app.restart({ aiMode: 'stub' });
   let calls = 0;
   owner.on('request', request => { if (request.url().endsWith('/api/ai')) calls++; });
-  await identity(owner);
   await owner.locator('#lease').click();
+  await identity(owner);
   await owner.locator('#terms').clear();
   await owner.locator('#ai').click();
   const descriptions = ['2027.01.01-2027.12.31', '2027-01-01 - 2027-12-31', '2027.01.01至2027.12.31']

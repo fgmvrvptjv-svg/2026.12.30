@@ -16,6 +16,7 @@ test('FIX-03 预览回执的脱敏号码或核验选项不符，阻止进入签�
     await expect(owner.locator('#toSign,#issue')).toHaveCount(0);
     await expect(owner.locator('#requireFace')).not.toBeChecked();
     await owner.locator('#start').click();
+    await expect(owner.locator('#identityStatus')).toContainText('已保存');
     await expect(owner.locator('#terms')).toHaveValue(terms);
   }
   await preview(owner);
@@ -27,7 +28,8 @@ for (const stage of ['签发', '重新核对']) {
     const saved = owner.waitForRequest('**/api/draft');
     await draft(owner, '虚构资料确认样例', { lease:true, face:true });
     const req = await saved;
-    const { draftId, identity, identityVersion } = req.postDataJSON();
+    const { draftId, type, identity, identityVersion } = req.postDataJSON();
+    expect(type).toBe('lease');
     await preview(owner);
     await toSign(owner);
     if (stage === '重新核对') {
@@ -40,7 +42,7 @@ for (const stage of ['签发', '重新核对']) {
     }
     const later = await owner.request.post(app.url + '/api/draft', {
       headers: { 'X-Actor':req.headers()['x-actor'] },
-      data: { draftId, identityVersion:identityVersion + 2, identity:{ ...identity, name:'示例小雨' }, requireFace:false },
+      data: { draftId, type, identityVersion:identityVersion + 2, identity:{ ...identity, name:'示例小雨' }, requireFace:false },
     });
     expect(later.status()).toBe(200);
     await owner.locator(stage === '签发' ? '#issue' : '#toSign').click();

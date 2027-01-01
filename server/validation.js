@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { idTypes, leaseArticles, mask, validCard, validateTemplate } from '../public/templates.js';
 
 export class ApiError extends Error {
   constructor(status, code, message) {
@@ -23,19 +24,24 @@ function text(value, label, limit, optional = false) {
   return value;
 }
 
-export function validateIdentity(identity) {
-  allowFields(identity, ['name', 'phone', 'idCard']);
+export function validateIdentity(identity, receipt = false) {
+  allowFields(identity, receipt ? ['name', 'phone', 'idCard', 'idType'] : ['name', 'phone', 'idCard']);
   const name = text(identity.name, '姓名', 40);
   const phone = text(identity.phone, '手机号', 11);
-  const idCard = text(identity.idCard, '身份证号', 18).toUpperCase();
+  const idType = receipt ? identity.idType : '居民身份证';
+  check(idTypes.includes(idType), '请选择有效的证件类型。');
+  const raw = text(identity.idCard, '证件号', 30);
   check(/^1\d{10}$/.test(phone), '请填写以 1 开头的 11 位手机号。');
-  check(/^\d{17}[\dX]$/.test(idCard), '请填写 18 位身份证号，末位可为 X。');
+  check(validCard(idType, raw), idType === '居民身份证'
+    ? '请填写 18 位身份证号，末位可为 X。' : '请核对证件类型和证件号。');
+  const idCard = raw.toUpperCase();
   // 用全部字段判断资料是否变化。合同和草稿只留脱敏显示值，摘要仅供内部比较。
-  const fingerprint = createHash('sha256').update(JSON.stringify([name, phone, idCard])).digest('hex');
+  const fields = [name, phone, idCard];
+  if (receipt) fields.push(idType);
+  const fingerprint = createHash('sha256').update(JSON.stringify(fields)).digest('hex');
   return {
     fingerprint,
-    identity: { name, phone: phone.slice(0, 3) + '****' + phone.slice(-4),
-      idCard: idCard.slice(0, 3) + '***********' + idCard.slice(-4) },
+    identity: { name, phone: mask(phone), idCard: mask(idCard), ...(receipt && { idType }) },
   };
 }
 
@@ -59,18 +65,55 @@ function money(value, label, zeroAllowed = false) {
   return value;
 }
 
-export function validateDraft(body) {
-  allowFields(body, ['draftId', 'identity', 'requireFace', 'previousId', 'identityVersion']);
-  if (body.identityVersion !== undefined) {
-    check(Number.isSafeInteger(body.identityVersion) && body.identityVersion > 0, '甲方资料版本无效，请重新核对。');
-  }
-  check(typeof body.draftId === 'string' && /^[\w-]{8,80}$/.test(body.draftId), '请重新建立草稿。');
-  check(typeof body.requireFace === 'boolean', '请选择是否要求双方人脸核验。');
-  if (body.previousId != null) text(body.previousId, '原合同编号', 80);
-  return validateIdentity(body.identity);
+function checkDraftId(id) {
+  check(typeof id === 'string' && /^[\w-]{8,80}$/.test(id), '请重新建立草稿。');
 }
 
-export function validateContent(body) {
+export function validateDraft(body) {
+  allowFields(body, ['draftId', 'identity', 'requireFace', 'previousId', 'identityVersion', 'type', 'ownerRole']);
+  if (body.type !== undefined || body.identityVersion !== undefined) {
+    check(Number.isSafeInteger(body.identityVersion) && body.identityVersion > 0, '甲方资料版本无效，请重新核对。');
+  }
+  checkDraftId(body.draftId);
+  check(typeof body.requireFace === 'boolean', '请选择是否要求双方人脸核验。');
+  if (body.previousId != null) text(body.previousId, '原合同编号', 80);
+  check(body.type === undefined || ['general', 'lease', 'loan', 'receipt', 'custom'].includes(body.type),
+    '请选择可签署的模板。起诉状仅可保存为草稿。');
+  if (body.type === 'loan') {
+    check(['lender', 'borrower'].includes(body.ownerRole), '请选择发起人的借贷角色。');
+  } else check(body.ownerRole === undefined, '当前模板不适用借贷角色。');
+  const receipt = body.type === 'receipt';
+  check(!receipt || !body.requireFace, '收据由收款人开具，不启用双方核验。');
+  return validateIdentity(body.identity, receipt);
+}
+
+function checkTemplate(body, type) {
+  check(body?.type === type, '模板已变化，请重新选择模板并核对内容。');
+  const error = validateTemplate(body);
+  if (error) throw new ApiError(400, 'INVALID_INPUT', error.message);
+}
+
+export function validateComplaint(body) {
+  allowFields(body, ['draftId', 'revision', 'content']);
+  checkDraftId(body.draftId);
+  check(Number.isSafeInteger(body.revision) && body.revision >= 0, '请核对文书草稿保存版本。');
+  checkTemplate(body.content, 'complaint');
+}
+
+// 类型、借贷方向来自建立草稿时的服务端记录，不接受预览时重选角色。
+export function validateContent(body, type, ownerRole) {
+  if (!type) return legacyContent(body);
+  checkTemplate(body, type);
+  if (type === 'loan') check(body.ownerRole === ownerRole, '借贷角色已变化，请另建借条。');
+  if (type === 'lease') return { ...body, articles: leaseArticles(body) };
+  if (type === 'receipt') {
+    return { ...body, payerPhone: mask(body.payerPhone), payerIdCard: mask(body.payerIdCard.toUpperCase()) };
+  }
+  return body;
+}
+
+// 旧客户端未提交模板，仍仅允许原来的通用与租赁字段，不能借此生成单方文书。
+function legacyContent(body) {
   const lease = body?.type === 'lease';
   const fields = ['type', 'title', 'amount', 'startDate', 'endDate', 'terms', 'notes', 'images'];
   if (lease) fields.push('address', 'period', 'deposit');

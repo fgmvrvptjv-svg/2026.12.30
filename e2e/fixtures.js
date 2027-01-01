@@ -19,7 +19,7 @@ export const test = base.extend({
     let port = 0;
     const dbPath = info.outputPath('flow.sqlite');
     const config = {
-      faceMode: 'mock', linkTtlSeconds: 604800, aiMode: 'off', lanHost: '', ...options, dbPath, now: () => time,
+      legacyHome:true, faceMode: 'mock', linkTtlSeconds: 604800, aiMode: 'off', lanHost: '', ...options, dbPath, now: () => time,
     };
     async function close() {
       if (!server?.listening) return;

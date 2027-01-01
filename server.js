@@ -3,6 +3,8 @@ import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { isIPv4 } from 'node:net';
+import { openFlows } from './server/flows.js';
+import { convertFile } from './server/files.js';
 import { openStore } from './server/contracts.js';
 import { faceProvider } from './server/face.js';
 import { ApiError } from './server/validation.js';
@@ -21,8 +23,13 @@ const mime = {
 };
 const missing = () => new ApiError(404, 'NOT_FOUND', '没有找到该页面或接口。');
 
-async function serveAsset(path, res) {
-  const file = ['/', '/sign', '/sign/'].includes(path) ? '/index.html' : path;
+async function serveAsset(path, res, legacyHome) {
+  if (path === '/vendor/html2canvas.js') {
+    const bytes = await readFile(join(import.meta.dirname, 'node_modules/html2canvas/dist/html2canvas.min.js'));
+    return res.writeHead(200, { 'Content-Type': mime['.js'] }).end(bytes);
+  }
+  const file = ['/sign','/sign/','/classic'].includes(path) || (path === '/' && legacyHome)
+    ? '/classic.html' : path === '/' ? '/index.html' : path;
   const type = mime[extname(file)];
   if (!type || !/^\/(?:[\w-]+\/)*[\w.-]+$/.test(file)) throw missing();
   try {
@@ -34,7 +41,7 @@ async function serveAsset(path, res) {
   }
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 6) {
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new ApiError(415, 'JSON_REQUIRED', '请使用 JSON 格式提交。');
   }
@@ -42,7 +49,7 @@ async function readJson(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 6 * 1024 * 1024) throw new ApiError(413, 'TOO_LARGE', '提交内容超出 6 MiB，请压缩图片后再试。');
+    if (size > limit * 1024 * 1024) throw new ApiError(413, 'TOO_LARGE', '提交内容超出 ' + limit + ' MiB，请减小文件后再试。');
     chunks.push(chunk);
   }
   try {
@@ -56,7 +63,7 @@ function json(res, status, value) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(value));
 }
 
-async function api(req, res, path, store, aiMode, lanHost) {
+async function api(req, res, path, store, aiMode, lanHost, flows) {
   const actor = req.headers['x-actor'];
   if (!/^[\w-]{43}$/.test(actor)) throw new ApiError(401, 'SESSION', '请启用浏览器本地存储后重新打开。');
   const token = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization)?.[1] || '';
@@ -75,9 +82,19 @@ async function api(req, res, path, store, aiMode, lanHost) {
     throw missing();
   }
   if (req.method !== 'POST') throw new ApiError(405, 'METHOD', '不支持该操作。');
-  const body = await readJson(req);
+  const body = await readJson(req, ['/api/flow','/api/convert'].includes(path) ? 40 : 6);
+  if (path === '/api/flow') return send(flows.request(actor, body, token));
+  if (path === '/api/convert') return send(await convertFile(body));
+  if (path === '/api/invite-qr') {
+    const c = flows.request(actor, { op:'get',id:body.id }, '');
+    const key = c.parties[body.index]?.token;
+    if (!key || c.status !== 'pending' || c.ownerIndex !== c.me) throw missing();
+    const url = origin + '/#join/' + key;
+    return send({ url, lan:Boolean(lanHost), image:await qrDataURL(url) });
+  }
   switch (path) {
     case '/api/draft': return send(store.draft(actor, body, { allowLegacyEdit: false }));
+    case '/api/complaint': return send(store.saveComplaint(actor, body));
     case '/api/verify': return send(store.verifyA(actor, body));
     case '/api/preview': return send(store.preview(actor, body));
     case '/api/issue/resolve': return send(store.resolveIssue(actor, body));
@@ -110,7 +127,8 @@ export function createApp({
   lanHost = process.env.LAN_HOST || '',
   aiMode = process.env.AI_MODE || 'off',
   dbPath = join(import.meta.dirname, 'data', 'esign.sqlite'),
-  faceMode = process.env.FACE_MODE ?? 'mock',
+  faceMode = process.env.FACE_MODE ?? 'off',
+  legacyHome = false,
   linkTtlSeconds = Number(process.env.LINK_TTL_SECONDS ?? 604800),
   now = Date.now,
 } = {}) {
@@ -120,6 +138,7 @@ export function createApp({
   }
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
   const store = openStore({ dbPath, now, linkTtlSeconds, provider: faceProvider(faceMode) });
+  const flows = openFlows({ dbPath, now });
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'same-origin');
@@ -134,17 +153,17 @@ export function createApp({
         throw new ApiError(403, 'ORIGIN', '仅支持本机同源访问。');
       }
       const path = req.url.split('?')[0];
-      if (path.startsWith('/api/')) return await api(req, res, path, store, aiMode, lanHost);
+      if (path.startsWith('/api/')) return await api(req, res, path, store, aiMode, lanHost, flows);
       if (req.method !== 'GET' && req.method !== 'HEAD') throw missing();
-      await serveAsset(path, res);
+      await serveAsset(path, res, legacyHome);
     } catch (error) {
       if (error instanceof ApiError) json(res, error.status, {
-        code: error.code, error: error.message, identityVersion: error.identityVersion,
+          code: error.code, error: error.message, identityVersion: error.identityVersion, issuedId: error.issuedId,
       });
       else json(res, 500, { code: 'INTERNAL', error: '本地服务暂时不可用，请稍后再试。' });
     }
   });
-  server.on('close', store.close);
+  server.on('close', () => { flows.close(); store.close(); });
   return server;
 }
 

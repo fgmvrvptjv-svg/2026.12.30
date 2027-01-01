@@ -7,9 +7,12 @@ export const expired = 8 * 86400 * 1000;
 export async function identity(page, requireFace = false) {
   await page.locator('#sample').click();
   await page.locator('#requireFace').setChecked(requireFace);
-  await expect(page.locator('#start')).toContainText(requireFace ? '先核验我的身份' : '开始起草');
+  await expect(page.locator('#start')).toContainText(requireFace ? '先核验我的身份' : '保存本人资料');
+  await expect(page.locator('#terms')).toBeVisible();
+  await expect(page.locator('#terms')).toBeEnabled({ enabled: !requireFace });
   await fits(page);
   await page.locator('#start').click();
+  if (!requireFace) await expect(page.locator('#identityStatus')).toContainText('已保存');
 }
 
 export async function verify(page, outcome = 'pass', button = '#verify') {
@@ -27,9 +30,9 @@ export async function rejected(page, button = '#verify') {
 }
 
 export async function draft(page, title, { face = false, lease = false } = {}) {
+  await page.locator(lease ? '#lease' : '#general').click();
   await identity(page, face);
   if (face) await verify(page);
-  await page.locator(lease ? '#lease' : '#general').click();
   await page.locator('#example').click();
   await page.locator('#title').fill(title);
   await page.locator('#terms').fill(terms);

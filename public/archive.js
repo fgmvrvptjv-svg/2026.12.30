@@ -2,10 +2,19 @@ import { $, app, api, bind, esc, icon, screen, time, unavailable, warn } from '.
 import { paper, renderInk, badge, statusText, jump } from './paper.js';
 import { showQR } from './extras.js';
 import { pendingIssues, start, syncIssued } from './owner.js';
+import { roles } from './templates.js';
+
+function participants(c) {
+  const [a,b] = roles(c.content);
+  const first = a + '　' + esc(c.partyA?.name || '待填写');
+  return c.status === 'issued' || c.status === 'draft' ? first :
+    first + '　 ' + b + '　' + esc(c.partyB?.name || '待填写');
+}
 
 export async function library() {
-  app.innerHTML = '<p id="loading">正在读取合同…</p>';
+  app.innerHTML = '<p id="loading" data-library>正在读取合同…</p>';
   const marker = $('#loading');
+  marker.addEventListener('draftsaved', library, { once:true });
   // 在发出读取请求前记录待确认版本。签发回执可能比旧的列表快照先到达。
   let watching = pendingIssues();
   let contracts;
@@ -25,7 +34,7 @@ export async function library() {
         <select id="filter" aria-label="合同状态"><option value="all">全部状态</option>
           ${Object.entries(statusText).map(([key,name]) => `<option value="${key}">${name}</option>`).join('')}</select>
       </div>
-      <div id="list"></div>
+      <div id="list" data-library></div>
     </div>`);
   function draw() {
     $('#owned').setAttribute('aria-pressed', String(role === 'owner'));
@@ -37,9 +46,9 @@ export async function library() {
     $('#list').innerHTML = rows.map(c => `<section class="record card">
       <div class="row"><h2>${icon('file')}${esc(c.content.title)}</h2>${badge(c)}</div>
       <p>${c.legacy ? '历史单方合同 · ' : ''}${esc(c.number)} · V${c.version}</p>
-      <p>甲方　${esc(c.partyA.name)}　 乙方　${esc(c.partyB?.name || '待填写')}</p>
+      <p>${participants(c)}</p>
       <div class="row"><small>${time(c.partyB?.signedAt || c.createdAt)}</small>
-        <a class="view" href="#contract/${esc(c.id)}">查看合同 ${icon('arrow')}</a></div></section>`).join('')
+        <a class="view" href="#contract/${esc(c.id)}">${c.status === 'draft' ? '查看草稿' : c.status === 'issued' ? '查看收据' : '查看合同'} ${icon('arrow')}</a></div></section>`).join('')
       || '<div class="card empty">暂无符合条件的合同</div>';
   }
   bind('owned', () => { role = 'owner'; draw(); });
@@ -48,17 +57,22 @@ export async function library() {
   draw();
 
   const list = $('#list');
+  let sequence = 0;
+  let timer;
+  list.addEventListener('draftsaved', refresh);
   let delay = 1000;
   function followPending() {
     const missing = watching.some(id => !contracts.some(c => c.role === 'owner' && c.id === id));
-    if (missing) setTimeout(refresh, delay);
+    if (missing) timer = setTimeout(refresh, delay);
   }
   async function refresh() {
     if (!list.isConnected) return;
+    clearTimeout(timer);
+    const current = ++sequence;
     const pending = pendingIssues();
     try {
       const result = await api('contracts');
-      if (!list.isConnected) return;
+      if (!list.isConnected || current !== sequence) return;
       contracts = result.contracts;
       syncIssued(contracts);
       watching = pending;
@@ -68,9 +82,9 @@ export async function library() {
       delay = Math.min(delay + 500, 2500);
       followPending();
     } catch {
-      if (!list.isConnected) return;
+      if (!list.isConnected || current !== sequence) return;
       warn('暂时无法更新签发状态，正在重试。');
-      setTimeout(refresh, 2500);
+      timer = setTimeout(refresh, 2500);
     }
   }
   followPending();
@@ -151,23 +165,28 @@ function sharing(c) {
 
 export function result(c) {
   $('.extra-qr')?.close();
+  const receipt = c.status === 'issued';
+  const draft = c.status === 'draft';
   const done = c.status === 'signed' && !c.legacy;
   const pending = c.status === 'pending' && !c.legacy;
-  const title = c.legacy ? '历史单方合同 · ' + statusText[c.status] :
+  const title = draft ? '文书草稿，供核对' : receipt ? '收据已开具' :
+    c.legacy ? '历史单方合同 · ' + statusText[c.status] :
     done ? '合同已签署完毕' : pending ? '甲方已签字 · 待乙方签署' : '签署邀请已过期';
-  screen(title, c.legacy ? '原版本只读保留，未补签或补录核验。' :
+  screen(title, draft ? '已保存到我的合同。仅本人可见，未提交法院。' :
+    receipt ? '收款人已签字，收据已存入我的合同。请自行核对实际收款情况。' :
+    c.legacy ? '原版本只读保留，未补签或补录核验。' :
     done ? '双方签署记录已归档，可从各自的「我的合同」查看。' :
     pending ? '请将本版专用邀请交给乙方。' : '本版不能继续签署，甲方可另行发起。',
     `<div class="detail">
       <aside>
         ${pending ? share(c) : `<section class="card panel">${badge(c)}
-          <h3>${esc(c.content.title)}</h3><p>${esc(c.number)} · V${c.version}</p>
-          <p>发起于 ${time(c.createdAt)}</p>${c.partyB ? `<p>签署于 ${time(c.partyB.signedAt)}</p>` : ''}
+          <h3>${esc(c.content.title)}</h3><p>${esc(c.number)} · ${draft ? '第 ' + c.revision + ' 次保存' : 'V' + c.version}</p>
+          <p>${draft ? '保存' : receipt ? '开具' : '发起'}于 ${time(c.createdAt)}</p>${c.partyB ? `<p>签署于 ${time(c.partyB.signedAt)}</p>` : ''}
         </section>`}
-        ${c.role === 'owner' && !c.legacy ? '<button id="revise">修改并重新发起</button>' : ''}
+        ${c.role === 'owner' && !c.legacy ? `<button id="revise">${draft ? '继续编辑草稿' : receipt ? '修订并重新开具' : '修改并重新发起'}</button>` : ''}
         <a class="button" href="/#records">进入我的合同</a>
       </aside>${paper(c)}</div>`,jump('.document','查看全文'));
-  if (done) $('h1').className = 'completed';
+  if (done || receipt) $('h1').className = 'completed';
   renderInk(c);
   bind('revise', () => {
     history.pushState(null,'','/#new');

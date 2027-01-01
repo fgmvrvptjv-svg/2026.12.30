@@ -57,10 +57,15 @@ test.describe('手机双方独立会话', () => {
   test.use({ mobile: true });
 
   test('强制双核验 · 手写顺序、两端失败重试、横竖屏保留输入及笔迹、R07 长文', async ({ app, owner, signer }) => {
+    await owner.locator('#general').click();
     await identity(owner, true);
-    await expect(owner.locator('#terms, #write')).toHaveCount(0);
+    await expect(owner.locator('#terms')).toBeVisible();
+    await expect(owner.locator('#terms')).toBeDisabled();
+    await expect(owner.locator('#write')).toHaveCount(0);
     await rejected(owner);
+    await expect(owner.locator('#terms')).toBeDisabled();
     await verify(owner);
+    await expect(owner.locator('#terms')).toBeEnabled();
     await owner.locator('#example').click();
     await owner.locator('#terms').fill(terms.repeat(70));
     await preview(owner);
@@ -136,10 +141,13 @@ test('甲方核验到期重新核验，乙方更改本人资料后重新签字',
 
 test('未配置核验服务时甲乙双方均不能提前完成，恢复配置后可继续', async ({ owner, signer, app }) => {
   await app.restart({ faceMode: 'off' });
+  await owner.locator('#general').click();
   await identity(owner, true);
   await verify(owner);
   await expect(owner.locator('body')).toContainText('未配置');
-  await expect(owner.locator('#terms, #write, #link')).toHaveCount(0);
+  await expect(owner.locator('#terms')).toBeVisible();
+  await expect(owner.locator('#terms')).toBeDisabled();
+  await expect(owner.locator('#write, #link')).toHaveCount(0);
   await app.restart({ faceMode: 'mock' });
   await verify(owner);
   await owner.locator('#example').click();

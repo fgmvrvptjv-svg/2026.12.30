@@ -65,7 +65,7 @@ async function readImage(file) {
 
 // 每个草稿各自保留上传队列。离开再返回编辑时，也必须处理未完成或失败的项。
 const queues = new WeakMap();
-export function mountImages(container, images) {
+export function mountImages(container, images, audience = '乙方可见') {
   const state = queues.get(images) || { items: images.map(url => ({ url })), rejected: false };
   queues.set(images, state);
   const items = state.items;
@@ -73,14 +73,15 @@ export function mountImages(container, images) {
   function changed() {
     images.splice(0, images.length, ...items.filter(item => item.url).map(item => item.url));
     state.render();
-    state.container.dispatchEvent(new Event('imageschange', { bubbles: true }));
+    if (state.container.isConnected) state.container.dispatchEvent(new Event('imageschange', { bubbles: true }));
   }
 
   async function upload(item, file) {
     item.pending = true;
     item.file = file;
     item.error = '';
-    state.render();
+    // 开始上传时即失效原预览，离开表单后不得由迟到的回执恢复已放弃的草稿。
+    changed();
     try {
       item.url = await readImage(file);
       delete item.file;
@@ -103,7 +104,7 @@ export function mountImages(container, images) {
       <button type="button" class="extra-add" aria-label="添加图片">＋</button>
       <input type="file" id="imageFiles" accept="image/png,image/jpeg" multiple hidden>
     </div>
-    <p class="extra-help">乙方可见 · 最多 4 张 PNG / JPEG，每张 ≤ 1 MiB、800 万像素</p>
+    <p class="extra-help">${audience} · 最多 4 张 PNG / JPEG，每张 ≤ 1 MiB、800 万像素</p>
     ${items.map((item, i) => item.error ? `<p class="extra-warning" role="alert">第 ${i + 1} 张上传失败，${esc(item.error)}</p>` : '').join('')}
     ${state.rejected ? '<p class="extra-warning" role="alert">最多上传 4 张图片，本次选择全部未添加。<button type="button" class="extra-dismiss">知道了</button></p>' : ''}`;
 
