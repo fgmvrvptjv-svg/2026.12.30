@@ -26,13 +26,13 @@ nav .active:after { content:""; position:absolute; height:3px; border-radius:4px
 .local { margin-left:auto }
 .local:before,.badge:before { content:""; width:7px; height:7px; background:currentColor; border-radius:50% }
 main { outline:0; flex:1; padding-top:32px }
-main:has(.launch) { max-width:1024px }
+main:has(.templates) { max-width:1080px }
 main:has(.reading,.library) { max-width:860px }
 main:has(.narrow) { max-width:580px }
 .heading,.row,.meta { justify-content:space-between; gap:12px }
 .heading { margin-bottom:22px }
 .heading p { margin-top:6px }
-.launch,.editor,.detail,.pair,.seals { display:grid; align-items:start; gap:24px; grid-template-columns:minmax(0,1fr) 340px }
+.editor,.detail,.pair,.seals { display:grid; align-items:start; gap:24px; grid-template-columns:minmax(0,1fr) 340px }
 .editor { grid-template-columns:minmax(0,2fr) minmax(0,3fr) }
 .pair,.seals { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
 .detail aside { grid-column:2; grid-row:1 }
@@ -76,18 +76,46 @@ textarea { line-height:1.72; height:auto; padding:12px; resize:vertical }
 .actions .primary { flex:1 }
 .saved button { width:100%; margin-top:8px; color:var(--blue); justify-content:space-between }
 .saved button span { overflow:hidden; text-overflow:ellipsis; color:var(--ink) }
-.guide { overflow:hidden }
-.guide img { display:block; width:100% }
-.guide>div { padding:23px 26px 28px }
-ol { padding:0; list-style:none }
-li { margin-top:23px; display:flex; gap:15px; position:relative; color:#4b607d }
-li strong { font-size:16px }
-li p { font-size:13px; margin-top:3px }
-li>span { display:grid; place-items:center; background:#eff4fb; color:#566789; font-weight:600;
-  width:30px; height:30px; border-radius:50%; flex:none }
-li:not(:last-child):before { content:""; position:absolute; inset:35px auto -18px 14px; border-left:2px dotted #c2d7fa }
-li:first-child strong { color:var(--blue) }
-li:first-child span { color:white; background:var(--blue); box-shadow:0 0 0 4px var(--light) }
+.templates { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; margin-top:30px }
+.template { position:relative; align-items:flex-start; flex-direction:column; gap:18px; text-align:left;
+  min-height:224px; padding:26px; white-space:normal; box-shadow:0 4px 18px #183f7705 }
+.template:hover:enabled,.template:focus-visible { border-color:#91b7ff; filter:none; box-shadow:0 9px 25px #155eff0f }
+.template>svg { position:absolute; top:32px; right:24px; color:#8396b5 }
+.template:hover>svg,.template:focus-visible>svg { color:var(--blue) }
+.motif { display:grid; place-items:center; border-radius:14px; width:50px; height:50px;
+  color:var(--blue); background:linear-gradient(145deg,#eff6ff,#dfebff); flex:none }
+.motif svg { width:28px; height:28px }
+#lease .motif { background:var(--blue); color:#fff }
+.template strong { font-size:19px }
+.tile-info small { font-size:14px; margin-top:3px }
+.participants { display:block; color:#285ccb; font-size:13px; margin-top:14px }
+.saved { margin-top:26px }
+.change button { margin-top:10px; width:100% }
+.change #discard { color:#ad3226 }
+#changeTemplate { align-self:flex-start; flex:none }
+.edit fieldset { min-inline-size:0; margin:0; padding:0; border:0 }
+.edit .business { margin-top:18px }
+.edit .business:disabled .form { background:#fafbfe; color:var(--mute) }
+.edit .business:disabled :is(input,textarea,select) { color:#52647e; background:#f6f8fc }
+.edit .business .form + .form { margin-top:16px }
+.edit .person { padding:20px 23px }
+.edit .person .field { margin-top:10px }
+.confirm-identity { gap:10px; margin-top:14px }
+.confirm-identity button { padding:0 12px; min-height:42px; flex:none; font-size:14px; color:var(--blue) }
+.confirm-identity .primary { color:white }
+.confirm-identity small { line-height:1.5 }
+#identityStatus.confirmed { color:var(--green) }
+#changed,.conflict-note { color:#88480e; margin-top:12px; font-size:13px }
+#verification:not(:empty) { margin-top:12px }
+#verification button { width:100%; margin-top:10px }
+.edit .actions { position:sticky; bottom:0; z-index:2; background:#f4f7fcfa; margin-top:8px;
+  padding:12px 0 calc(12px + env(safe-area-inset-bottom)) }
+.live-label { color:var(--mute); font-size:13px; margin-bottom:8px; display:flex; align-items:center; gap:6px }
+.live-label svg { width:17px }
+@media(min-width:921px) {
+  .edit .identity { display:grid; grid-template-columns:1fr 1.4fr; column-gap:12px }
+  .edit .identity label:last-child { grid-column:1 / -1 }
+}
 footer { text-align:center; color:#6a7993; padding:28px 18px; font-size:13px }
 
 #ai { background:linear-gradient(110deg,#e1efff,#f1eeff); width:100%; margin-bottom:16px; min-height:60px; border-color:#d1dcfe;
@@ -157,18 +185,35 @@ footer { text-align:center; color:#6a7993; padding:28px 18px; font-size:13px }
   color:#ad3226; margin:16px 0; scroll-margin-bottom:90px }
 
 @media(max-width:920px) {
+  .templates { gap:12px; margin-top:16px; grid-template-columns:minmax(0,1fr) }
+  .template { min-height:0; padding:16px 20px 16px 16px; gap:14px; flex-direction:row; align-items:center; justify-content:start }
+  .template strong { font-size:17px }
+  .template>svg { position:static; margin-left:auto }
+  .tile-info small { font-size:13px; margin-top:1px }
+  .participants { margin-top:3px; font-size:12px }
+  .motif { width:44px; height:44px; border-radius:12px }
+  .motif svg { width:24px; height:24px }
+  .edit .person { padding:16px }
+  .edit textarea { max-height:65dvh }
+  .edit .actions { margin-top:6px }
   .wrap { width:min(740px,100% - 32px) }
   main { padding-top:24px }
-  .launch,.editor,.detail { grid-template-columns:minmax(0,1fr); gap:16px }
-  .guide,.live { display:none }
+  .editor,.detail { grid-template-columns:minmax(0,1fr); gap:16px }
+  .live { display:none }
   .detail aside { grid-column:1; position:static }
   nav { margin-left:42px; gap:24px }
   .panel,.form,.record { padding:22px }
   .actions { position:sticky; bottom:0; z-index:2; padding:12px 0 calc(12px + env(safe-area-inset-bottom)); margin-top:10px; background:#f4f7fcf7 }
-  body:has(input:not([type=checkbox]):focus,textarea:focus) .actions { position:static }
+  /* 输入框移焦到增删行按钮时，操作栏不应在按下和松开之间突然覆盖按钮。 */
+  .edit:has(.business:focus-within,.person:focus-within) .actions,
+  .reading:has(.insert:focus-within) .actions { position:static }
   .hint { margin:16px 0 0; align-items:flex-start }
 }
 @media(max-width:620px) {
+  .templates { gap:10px }
+  .template { padding:12px; gap:11px }
+  .tile-info small { font-size:12px }
+  .template>svg { width:17px }
   .bar { height:60px }
   .brand { font-size:21px; gap:7px }
   .brand img { width:30px; height:30px }

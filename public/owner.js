@@ -1,7 +1,8 @@
-import { $, api, bind, busy, esc, faceControl, icon, identityFields, randomId,
-  sampleIdentity, screen, validate, warn, watchIdentity } from './ui.js';
+import { $, api, bind, busy, esc, faceControl, randomId, screen, warn } from './ui.js';
 import { paper, matchesParty, inkBox, bindInk, jump } from './paper.js';
-import { blank, editor } from './editor.js';
+import { editor } from './editor.js';
+import { blank, roles, idTypes } from './templates.js';
+import { choose, confirmChange } from './launch.js';
 
 // 每份工作中的草稿按独立 ID 保存，页面内导航时可以分别恢复。
 const drafts = new Map();
@@ -13,6 +14,7 @@ async function submit(state, button, path, fields) {
     const data = await api(path, { draftId, identityVersion, ...fields });
     if ((path === 'draft' || path === 'preview') &&
         (data.draftId !== draftId || data.identityVersion !== identityVersion ||
+         data.type !== state.content.type || data.ownerRole !== state.content.ownerRole ||
          data.requireFace !== state.requireFace || !matchesParty(state.identity, data.partyA))) {
       throw Object.assign(new Error('甲方资料不一致，请重新核对本人信息。'), { code:'IDENTITY_CHANGED' });
     }
@@ -74,179 +76,176 @@ function checkReceipt(d, button) {
   });
 }
 
-function progress() {
-  return `<aside class="guide card">
-    <img src="/contract.svg" alt="">
-    <div><h2>签署流程</h2><ol>
-      <li><span>1</span><div><strong>填写本人信息</strong><p>选择是否开启双方人脸核验</p></div></li>
-      <li><span>2</span><div><strong>起草并签字</strong><p>编辑条款、添加附件，核对全文</p></div></li>
-      <li><span>3</span><div><strong>邀请乙方签署</strong><p>乙方填写资料并签字，完成后双方归档</p></div></li>
-    </ol></div></aside>`;
+export function start(source) {
+  if (!source) return choose(drafts, type => compose(type), checkReceipt);
+  if (source.status === 'draft') {
+    const previous = drafts.get(source.draftId);
+    if (previous?.revision === source.revision) return previous.resume();
+    if (previous) previous.separate();
+    return compose('complaint',source);
+  }
+  compose(source.content.type, source);
 }
 
-export function start(source) {
-  const state = {
-    draftId:randomId(), identity:{}, identityVersion:0, requireFace:source?.requireFace ?? false, recheck,
-    content:source ? structuredClone(source.content) : blank(), templates:{},
-    previousId:source?.id, source:source ? `修订自 ${source.number} · V${source.version}，原版本保持不变。` : '',
-  };
-  const remember = resume => { state.resume = resume; drafts.set(state.draftId, state); };
-  let identityDirty = true;
-  function invalidate() {
-    identityDirty = true;
-    state.partyA = null;
-    state.previewId = null;
-    state.signature = null;
-    state.verified = false;
-    remember(identify);
+function compose(type, source, role) {
+  const complaint = type === 'complaint';
+  const receipt = type === 'receipt';
+  const content = blank(type);
+  if (source) {
+    // 仅复制当前模板支持的输入，历史原件和已生成的排版快照保持原样。
+    for (const key of Object.keys(content)) {
+      if (Object.hasOwn(source.content,key)) content[key] = structuredClone(source.content[key]);
+    }
+    if (receipt) content.payerPhone = content.payerIdCard = '';
   }
+  if (role) content.ownerRole = role;
+  const state = {
+    draftId:source?.draftId && complaint ? source.draftId : randomId(),
+    identity:receipt ? { idType:idTypes[0] } : {}, dirtyIdentity:true, identityVersion:0,
+    requireFace:source?.requireFace ?? false, content, recheck,
+    ...(source && !complaint && { previousId:source.id,
+      source:`修订自 ${source.number} · V${source.version}，原版本保持不变。${receipt ? '请重新核对并填写证件和电话。' : ''}` }),
+    ...(complaint && { revision:source?.revision || 0, number:source?.number, version:1 }),
+  };
+  const remember = (resume = edit) => {
+    state.resume = resume;
+    drafts.set(state.draftId,state);
+  };
+
+  // 打开较新的库中版本时，旧页面的修改只能另存，不得覆盖另一份新稿。
+  state.separate = () => {
+    drafts.delete(state.draftId);
+    state.draftId = randomId();
+    state.number = undefined;
+    state.revision = 0;
+    state.source = '此页是保留的修改副本，保存后会另建草稿。';
+    remember();
+  };
 
   function recheck(error) {
-    // 仅使用服务端版本作为下次提交的起点，不替换本地填写资料或自动重签。
     if (Number.isSafeInteger(error.identityVersion)) {
       state.identityVersion = Math.max(state.identityVersion, error.identityVersion);
     }
-    state.awaiting = false;
-    invalidate();
-    identify();
+    state.awaiting = state.verified = false;
+    state.dirtyIdentity = true;
+    state.partyA = state.previewId = state.signature = null;
+    remember();
+    edit();
     warn(error.message);
   }
 
-  function identify() {
-    const saved = Array.from(drafts.values()).reverse().filter(d => d !== state);
-    const ready = saved.filter(d => !d.awaiting);
-    const checking = saved.filter(d => d.awaiting);
-    screen(state.previousId ? '修订合同' : '发起签署',state.source || '只需填写您的信息，乙方将在收到邀请后自行填写。',
-      `<div class="launch">
-        <div>
-          <div class="card form person">
-            <h2>${icon('person')}甲方信息<button class="text" id="sample">${icon('wand')}虚构示例</button></h2>
-            ${identityFields(state.identity)}
-          </div>
-          <label class="switch card">${icon('camera')}<span><b>双方人脸核验</b><small>您先核验，乙方签字后核验 · 仅模拟</small></span>
-            <input type="checkbox" role="switch" id="requireFace" ${state.requireFace ? 'checked' : ''}></label>
-          <p id="changed" class="hint" role="status" hidden></p>
-          <p class="hint">${icon('shield')}仅供演示，请使用虚构资料。证件格式校验不代表实名。</p>
-          <div class="actions"><button class="primary" id="start"></button></div>
-          ${checking.length ? `<section class="saved">
-            ${checking.map(d => `<button data-check="${d.draftId}">
-              <span>${esc(d.content.title)}</span>查询签发结果 →</button>`).join('')}
-          </section>` : ''}
-          ${ready.length ? `<section class="saved"><h3>当前标签页的草稿</h3>
-            ${ready.map((d,i) => `<button ${i ? '' : 'id="continue"'} data-resume="${i}">
-              <span>${d.previousId ? '修订' : '新建'} · ${esc(d.content.title || '未命名合同')}</span>继续草稿 →</button>`).join('')}
-          </section>` : ''}
-        </div>${progress()}
-      </div>`);
-    for (const el of document.querySelectorAll('[data-resume]')) {
-      el.onclick = () => ready[el.dataset.resume].resume();
-    }
-    for (const el of document.querySelectorAll('[data-check]')) {
-      el.onclick = () => checkReceipt(drafts.get(el.dataset.check), el);
-    }
-    function changed() {
-      invalidate();
-      if (!state.identityVersion) return;
-      const hint = $('#changed');
-      hint.hidden = false;
-      hint.textContent = '甲方资料已更改，请重新核对。' +
-        (state.requireFace ? '需重新核验并签字。' : '需重新签字。');
-    }
-    watchIdentity(state.identity, changed);
-    bind('sample', () => sampleIdentity('A'));
-    const toggle = $('#requireFace');
-    const button = $('#start');
-    const label = () => { button.innerHTML = (toggle.checked ? '先核验我的身份' : '开始起草') + icon('arrow'); };
-    label();
-    toggle.onchange = () => { state.requireFace = toggle.checked; changed(); label(); };
-    button.onclick = () => {
-      if (!validate($('.person'))) return;
-      busy(button, async () => {
-        // 快照在等待浏览器身份之前创建，避免继续草稿后修改同一对象。
-        const identity = { name:$('#name').value, phone:$('#phone').value, idCard:$('#idCard').value.toUpperCase() };
-        if (toggle.checked !== state.requireFace || Object.keys(identity).some(k => state.identity[k] !== identity[k])) {
-          Object.assign(state.identity, identity);
-          state.requireFace = toggle.checked;
-          invalidate();
-        }
-        if (identityDirty) {
-          state.identityVersion++;
-          identityDirty = false;
-        }
-        remember(identify);
-        const { requireFace, previousId } = state;
-        const inputs = document.querySelectorAll('.launch input, #sample');
-        inputs.forEach(input => { input.disabled = true; });
-        try {
-          const response = await submit(state, button, 'draft', { identity, requireFace, previousId });
-          if (!button.isConnected) return;
-          Object.assign(state, response);
-          if (requireFace && !state.verified) return verify(edit, identify);
-          edit();
-        } finally {
-          inputs.forEach(input => { input.disabled = false; });
-        }
-      });
+  function change(role) {
+    const next = keep => {
+      if (keep) {
+        state.signature = state.previewId = null;
+        remember();
+      } else drafts.delete(state.draftId);
+      if (role) compose(type,null,role);
+      else start();
     };
-  }
-
-  function verify(next, back, reason) {
-    remember(() => verify(next, back, reason));
-    screen('核验我的身份','本次仅模拟甲方核验。通过后 5 分钟内有效。',
-      `<div class="narrow"><div class="card panel">${faceControl('甲方人脸核验')}</div>
-        <div class="actions"><button id="back">返回</button><button class="primary" id="verify">开始模拟核验</button></div></div>`);
-    if (reason) warn(reason);
-    bind('back', back);
-    bind('verify', () => busy($('#verify'), async () => {
-      const button = $('#verify');
-      await submit(state, button, 'verify', { outcome:$('#outcome').value });
-      if (button.isConnected) {
-        state.verified = true;
-        next();
-      }
-    }));
+    if (drafts.has(state.draftId) || source) confirmChange(state,role,next);
+    else next(false);
   }
 
   function edit() {
-    remember(edit);
-    editor(state, identify, requestPreview);
+    if (drafts.has(state.draftId)) remember();
+    editor(state, { remember, change, submit, saveDraft,
+      preview:button => complaint ? preview() : requestPreview(button,preview) });
   }
-  function requestPreview(button = $('#preview'), next = preview) {
-    busy(button, async () => {
+
+  function saveDraft(button) {
+    const { draftId, revision } = state;
+    const snapshot = structuredClone(content);
+    remember();
+    return busy(button, async () => {
       const form = $('.edit') || $('.reading');
       form.inert = true;
       try {
-        const data = await submit(state, button, 'preview', { content:state.content });
+        const result = await api('complaint',{ draftId, revision, content:snapshot });
+        if (result.draftId !== draftId || result.status !== 'draft') return;
+        document.querySelector('[data-library]')?.dispatchEvent(new Event('draftsaved'));
+        if (state.draftId !== draftId || revision !== state.revision) return;
+        state.revision = result.revision;
+        state.number = result.number;
         if (!button.isConnected) return;
-        Object.assign(state, data);
-        next();
+        drafts.delete(draftId);
+        location.hash = 'contract/' + result.id;
       } catch (error) {
-        if (button.isConnected && ['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
-          verify(edit,edit,error.message);
-        } else throw error;
+        if (error.code !== 'DRAFT_CHANGED' || !button.isConnected) throw error;
+        state.separate();
+        edit();
+        warn('文书草稿已在其他页面更新。本页修改已保留，保存将另建一份。可从「我的合同」查看最新原稿。');
       } finally { form.inert = false; }
     });
   }
 
+  // 核验超时回到同页重验。签发时如未改动资料与正文，允许保留笔迹。
+  function expired(error, signing = false) {
+    state.verified = false;
+    if (!signing) {
+      edit();
+      warn(error.message);
+      return;
+    }
+    remember(() => expired(error,true));
+    screen('重新核验本人身份','原签名已保留，核验通过后请确认保存。',
+      `<div class="narrow"><div class="card panel">${faceControl('甲方人脸核验')}</div>
+        <div class="actions"><button id="back">返回</button><button class="primary" id="verify">开始模拟核验</button></div></div>`);
+    warn(error.message);
+    bind('back', sign);
+    const button = $('#verify');
+    bind('verify', () => busy(button, async () => {
+      await submit(state,button,'verify',{ outcome:$('#outcome').value });
+      if (!button.isConnected) return;
+      state.verified = true;
+      sign();
+    }));
+  }
+
+  async function requestPreview(button,next) {
+    try {
+      const data = await submit(state,button,'preview',{ content:structuredClone(content) });
+      if (!button.isConnected) return;
+      Object.assign(state,data);
+      next();
+    } catch (error) {
+      if (button.isConnected && ['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) expired(error);
+      else throw error;
+    }
+  }
+
   function preview() {
     remember(preview);
-    screen('预览合同','请核对全文、签署要求、备注和附件。',
+    screen(complaint ? '文书草稿，供核对' : receipt ? '核对收据' : '预览合同',
+      complaint ? '保存后仍可编辑，不会向被告或法院发送。' : '请核对全文、签署要求、备注和附件。',
       `<div class="reading">${paper(state)}
         <div class="actions" id="decision"><button id="back">返回修改</button>
-          <button class="primary" id="toSign">确认无误，去签字</button></div></div>`,jump('#decision','到签字区'));
+          ${complaint ? '<button class="primary" id="saveDraft">保存草稿</button>' :
+            '<button class="primary" id="toSign">确认无误，去签字</button>'}</div></div>`,
+      jump('#decision',complaint ? '到保存区' : '到签字区'));
     bind('back',edit);
-    bind('toSign', () => state.previewId ? sign() : requestPreview($('#toSign'), sign));
+    bind('saveDraft', () => saveDraft($('#saveDraft')));
+    bind('toSign', () => {
+      if (state.previewId) return sign();
+      const button = $('#toSign');
+      busy(button, async () => {
+        const form = $('.reading');
+        form.inert = true;
+        try { await requestPreview(button,sign); }
+        finally { form.inert = false; }
+      });
+    });
   }
 
   function sign() {
     remember(sign);
-    screen('甲方签字',state.previewId ? '签字保存后，本版合同内容将锁定。' :
+    screen(roles(content)[0] + '签字',state.previewId ? '签字保存后，本版内容将锁定。' :
       '已确认未签发，原请求已失效。笔迹已保留，请重新核对全文后再保存。',
       `<div class="narrow"><section class="card panel">
         <h2>${esc(state.content.title)}</h2><p>${esc(state.number)} · V${state.version}</p>
         ${inkBox(state.signature)}</section>
         <div class="actions"><button id="back">返回预览</button>
-          <button id="issue" class="primary" ${state.signature ? '' : 'disabled'}>确认签字并保存</button></div></div>`);
+          <button id="issue" class="primary" ${state.signature ? '' : 'disabled'}>${receipt ? '确认签字并开具' : '确认签字并保存'}</button></div></div>`);
     bind('back',preview);
     bindInk(state.signature, strokes => { state.signature = strokes; sign(); });
     const button = $('#issue');
@@ -270,7 +269,7 @@ export function start(source) {
         if (!button.isConnected) return;
         if (!retrying && ['FACE_REQUIRED','FACE_UNAVAILABLE'].includes(error.code)) {
           state.awaiting = false;
-          return verify(sign, sign, error.message);
+          return expired(error,true);
         }
         // 网络失败不代表服务端没有写入。查明之前只允许原样重试，禁止修改原笔迹或正文。
         $('#write').disabled = true;
@@ -289,5 +288,5 @@ export function start(source) {
       }
     });
   }
-  identify();
+  edit();
 }

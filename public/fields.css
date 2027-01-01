@@ -1,0 +1,40 @@
+#businessFields h3 {
+  margin:24px 0 4px; padding-top:18px; border-top:1px solid var(--line);
+  font-size:16px; color:#1a3968;
+}
+#businessFields .field-note { margin-top:8px; font-size:13px }
+#businessFields .pair select { padding-inline:8px }
+#businessFields .field { margin-top:13px }
+#businessFields .rent { margin-top:13px }
+#businessFields .repeat-item { padding:12px 14px; margin-top:12px; border-radius:10px; background:#f4f7fc }
+#businessFields .repeat-item b { font-size:14px }
+#businessFields .add-row { margin:10px 0 0 }
+#upperMoney,.key-rent,#reviewChanges { margin:10px 0; padding:10px 12px; border-radius:8px }
+#upperMoney,.key-rent { color:#244a86; background:#f0f6ff }
+#upperMoney.invalid,#reviewChanges { color:#93460a; background:#fff5e7 }
+[data-status=issued] { color:var(--green); background:#e4f8ee }
+[data-status=draft] { color:#74521f; background:#fff5e7 }
+.modern .party { grid-template-columns:7em minmax(0,1fr) }
+.modern .clause { padding:10px 0; color:#50617c; font-size:.91em; margin:0 0 7px; border-bottom:1px solid var(--line) }
+.modern .line { white-space:pre-wrap }
+.modern .article { margin-top:1.3em }
+.modern .article h3 { font-size:1.05em }
+.modern .article .line + .line { margin-top:.45em }
+.modern .loan-text > div { margin:.85em 0; text-indent:2em }
+.modern .loan-text strong { padding-bottom:2px; border-bottom:1px solid #a0aec0 }
+.fact-sheet {
+  margin:0 0 8px; display:grid; grid-template-columns:8em minmax(0,1fr);
+  border-top:1px solid var(--line); border-left:1px solid var(--line);
+}
+.fact-sheet dt,.fact-sheet dd { margin:0; padding:7px 12px; border-bottom:1px solid var(--line); border-right:1px solid var(--line) }
+.fact-sheet dt { background:#f6f9fd; color:#35496c }
+.fact-sheet dd { white-space:pre-wrap }
+.seals.single { grid-template-columns:1fr; justify-items:end }
+.seals.single > div { min-width:min(190px,100%) }
+.modern .declarant { text-align:right; margin-top:1.4em }
+.modern[data-type=complaint] .clause { margin-top:20px; border-bottom:0; font-size:1em; color:inherit }
+@media(max-width:620px) {
+  .modern .party { grid-template-columns:6.4em minmax(0,1fr) }
+  .fact-sheet { grid-template-columns:7em minmax(0,1fr) }
+  .fact-sheet dd,.fact-sheet dt { padding:6px }
+}

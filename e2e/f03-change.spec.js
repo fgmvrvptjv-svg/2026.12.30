@@ -35,12 +35,12 @@ async function completeBoth(owner, signer, face, check) {
 }
 
 test('FIX-03 连续单改姓名、手机、证件与核验开关，逐次作废旧笔迹并保留季度租约和附件', async ({ owner, signer }) => {
+  await owner.locator('#lease').click();
   await owner.locator('#sample').click();
   await owner.locator('#name').fill(initial.name);
   await owner.locator('#requireFace').check();
   await owner.locator('#start').click();
   await verify(owner);
-  await owner.locator('#lease').click();
   await owner.locator('#example').click();
   await owner.locator('#period').click();
   await owner.locator('[data-period=quarter]').click();
@@ -71,7 +71,7 @@ test('FIX-03 连续单改姓名、手机、证件与核验开关，逐次作废�
   // 每次只改变一项，先留下旧签名，再检查更正后不能带到下次签发。
   for (const key of [null, 'name', 'phone', 'idCard', 'requireFace', 'requireFace']) {
     if (key) {
-      for (let i = 0; i < 3; i++) await owner.locator('#back').click();
+      for (let i = 0; i < 2; i++) await owner.locator('#back').click();
       if (key === 'requireFace') {
         face = !face;
         await owner.locator('#requireFace').setChecked(face);
@@ -83,8 +83,12 @@ test('FIX-03 连续单改姓名、手机、证件与核验开关，逐次作废�
       await owner.locator('#start').click();
       if (face) {
         await expect(owner.locator('#verify')).toBeVisible();
-        await expect(owner.locator('#terms')).toHaveCount(0);
+        await expect(owner.locator('#terms')).toBeVisible();
+        await expect(owner.locator('#terms')).toBeDisabled();
         await verify(owner);
+        await expect(owner.locator('#terms')).toBeEnabled();
+      } else {
+        await expect(owner.locator('#identityStatus')).toContainText('已保存');
       }
     }
     await expect(owner.locator('#amount')).toHaveValue('10200');
@@ -112,6 +116,7 @@ test('FIX-03 首份资料已写入但回执迟到，重新核对后签发及双�
     await release.promise;
     await route.fulfill({ response });
   }, { times: 1 });
+  await owner.locator('#general').click();
   await owner.locator('#sample').click();
   await owner.locator('#name').fill(initial.name);
   await owner.locator('#start').click();
@@ -121,6 +126,7 @@ test('FIX-03 首份资料已写入但回执迟到，重新核对后签发及双�
     await owner.locator('#continue').click();
     for (const [key, value] of Object.entries(final)) await owner.locator('#' + key).fill(value);
     await owner.locator('#start').click();
+    await expect(owner.locator('#identityStatus')).toContainText('已保存');
     await owner.locator('#example').click();
   } finally {
     release.resolve();

@@ -99,6 +99,7 @@ test('F01 先签发但丢回执，原页核对只进入原件，修订另起 V2'
   await expect(owner.locator('[data-resume],[data-check]')).toHaveCount(0);
   await owner.locator('#sample').click();
   await owner.locator('#start').click();
+  await expect(owner.locator('#identityStatus')).toContainText('已保存');
   await expect(owner.locator('.document')).toContainText('V2');
   await expect(await library(owner)).toHaveCount(1);
 });
