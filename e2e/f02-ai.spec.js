@@ -3,8 +3,8 @@ import { identity } from './flow.js';
 
 test('F03 · 预览和确认保留租期与租金之间的空白，混入敏感内容不发请求', async ({ owner, app }) => {
   await app.restart({ aiMode: 'stub' });
-  await identity(owner);
   await owner.locator('#lease').click();
+  await identity(owner);
   const terms = owner.locator('#terms');
   const calls = [];
   owner.on('request', req => {

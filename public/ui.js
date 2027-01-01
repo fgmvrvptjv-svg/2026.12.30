@@ -1,3 +1,5 @@
+import { idTypes, validCard } from './templates.js';
+
 export const $ = selector => document.querySelector(selector);
 export const app = $('#app');
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -56,7 +58,7 @@ export function toast(message) {
 
 export function warn(message) {
   const alert = $('#warning');
-  const actions = $('.actions');
+  const actions = $('#verify') ? $('#verification') || $('.actions') : $('.actions');
   if (actions) actions.before(alert);
   alert.textContent = message;
   alert.hidden = false;
@@ -131,11 +133,11 @@ export function field(id, label, value, placeholder, attrs = '') {
   return `<label class="field">${label}<input required name="${id}" id="${id}" value="${esc(value)}"
     placeholder="${placeholder}" ${attrs}></label>`;
 }
-export function identityFields(person = {}) {
+export function identityFields(person = {}, receipt = false) {
   return `<div class="identity">
     ${field('name','姓名',person.name,'请输入本人姓名')}
     ${field('phone','手机号',person.phone,'请输入 11 位手机号','type="tel" inputmode="numeric"')}
-    ${field('idCard','身份证号',person.idCard,'请输入 18 位身份证号','type="text" autocapitalize="characters"')}
+    ${field('idCard',receipt ? '证件号' : '身份证号',person.idCard,receipt ? '请输入所选证件号码' : '请输入 18 位身份证号','type="text" autocapitalize="characters"')}
   </div>`;
 }
 export function sampleIdentity(role) {
@@ -172,7 +174,10 @@ export function validate(container) {
     if (el.required && !value.trim()) error = '请填写' + titles[id];
     else if (value.length > limits[id]) error = titles[id] + '最多 ' + limits[id] + ' 个字符，已保留原文，请修改。';
     else if (id === 'phone' && !/^1\d{10}$/.test(value)) error = '请输入以 1 开头的 11 位手机号';
-    else if (id === 'idCard' && !/^\d{17}[\dxX]$/.test(value)) error = '请输入 18 位身份证号，末位可为 X 或 x';
+    else if (id === 'idCard' && !validCard($('#idType')?.value || idTypes[0],value)) {
+      error = $('#idType') && $('#idType').value !== idTypes[0] ? '请输入 3 到 30 位证件号，可含字母、数字或连字符' :
+        '请输入 18 位身份证号，末位可为 X 或 x';
+    }
     else if (id === 'amount' || id === 'deposit') {
       if (!/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/.test(value) || (id === 'amount' && !Number(value))) {
         error = titles[id] + (id === 'amount' ? '应大于零' : '应为非负数') + '，整数最多 10 位，小数最多 2 位';

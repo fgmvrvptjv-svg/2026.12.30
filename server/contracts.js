@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { ApiError, allowFields, validateContent, validateDraft, validateIdentity, validateSignature } from './validation.js';
+import { ApiError, allowFields, validateComplaint, validateContent, validateDraft,
+  validateIdentity, validateSignature } from './validation.js';
 import { faceUnavailable } from './face.js';
 import { validateImages } from './extras.js';
 
@@ -14,6 +15,10 @@ function notFound() {
 
 function conflict() {
   throw new ApiError(409, 'SIGNED_CONFLICT', '这份合同已签字，本次提交未生效。请查看已保存的合同。');
+}
+
+function templateChanged() {
+  throw new ApiError(409, 'DRAFT_TEMPLATE', '模板或签署角色已变更，请另建草稿。');
 }
 
 function identityChanged(row) {
@@ -57,7 +62,7 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
       id TEXT PRIMARY KEY, owner TEXT NOT NULL, draft_id TEXT NOT NULL, previous_id TEXT,
       number TEXT NOT NULL, version INTEGER NOT NULL, identity TEXT NOT NULL,
       fingerprint TEXT NOT NULL, require_face INTEGER NOT NULL, verified INTEGER, mode TEXT,
-      identity_version INTEGER NOT NULL DEFAULT 0,
+      identity_version INTEGER NOT NULL DEFAULT 0, template TEXT, owner_role TEXT,
       preview TEXT, title TEXT, token TEXT UNIQUE, issued INTEGER, expires INTEGER, signature TEXT,
       UNIQUE(owner, draft_id), UNIQUE(number, version)
     ) STRICT;
@@ -75,12 +80,20 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
       verified INTEGER
     ) STRICT;
     CREATE INDEX IF NOT EXISTS hq_by_signer ON hq_completed(signer);
+    CREATE TABLE IF NOT EXISTS hq_complaints (
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, draft_id TEXT NOT NULL,
+      revision INTEGER NOT NULL, updated INTEGER NOT NULL, content TEXT NOT NULL,
+      UNIQUE(owner, draft_id)
+    ) STRICT;
   `);
-  // 已有合同使用兼容版本 0。只加列，不回填或重写历史签署资料。
+  // 老库保留原始快照。模板为空表示按旧接口读写，不用新模板重算旧条款。
   atomic(() => {
-    if (!db.prepare('PRAGMA table_info(hq_versions)').all().some(col => col.name === 'identity_version')) {
+    const columns = db.prepare('PRAGMA table_info(hq_versions)').all().map(col => col.name);
+    if (!columns.includes('identity_version')) {
       db.exec('ALTER TABLE hq_versions ADD COLUMN identity_version INTEGER NOT NULL DEFAULT 0');
     }
+    if (!columns.includes('template')) db.exec('ALTER TABLE hq_versions ADD COLUMN template TEXT');
+    if (!columns.includes('owner_role')) db.exec('ALTER TABLE hq_versions ADD COLUMN owner_role TEXT');
   });
   const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contracts'").get();
   const oldQuery = 'SELECT c.*, s.result FROM contracts c LEFT JOIN signatures s ON s.contract = c.id';
@@ -125,12 +138,13 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
       draftId: row.draft_id, contractId: row.id, number: row.number, version: row.version, faceMode: provider.mode,
       identityVersion: row.identity_version, partyA: JSON.parse(row.identity), requireFace: Boolean(row.require_face),
       verified: verified(row, now()), previewId: row.preview,
+      ...(row.template && { type: row.template }), ...(row.owner_role && { ownerRole: row.owner_role }),
     };
   }
 
   function draft(owner, body, { allowLegacyEdit = true } = {}) {
     const { fingerprint, identity } = validateDraft(body);
-    const { draftId, requireFace, previousId = null, identityVersion = 0 } = body;
+    const { draftId, requireFace, previousId = null, identityVersion = 0, type = null, ownerRole = null } = body;
     return atomic(() => {
       const existing = draftRow(owner, draftId);
       if (existing) {
@@ -138,6 +152,9 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
         if (existing.previous_id !== previousId) {
           throw new ApiError(409, 'DRAFT_SOURCE', '修订来源已变更，请另建草稿。');
         }
+        // 老客户端可以更正通用、租赁资料，但不能改变已经绑定的模板。
+        const compatible = !type && ['general', 'lease'].includes(existing.template);
+        if ((!compatible && existing.template !== type) || existing.owner_role !== ownerRole) templateChanged();
         const changed = existing.fingerprint !== fingerprint || existing.require_face !== Number(requireFace);
         // 只允许旧版同步调用按调用顺序更新。无版本的 HTTP 请求只能初建和原样重试。
         const legacyEdit = identityVersion === 0 && allowLegacyEdit;
@@ -151,20 +168,29 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
             .run(JSON.stringify(identity), fingerprint, Number(requireFace), identityVersion, existing.id);
         }
       } else {
+        if (db.prepare('SELECT 1 FROM hq_complaints WHERE owner = ? AND draft_id = ?').get(owner, draftId)) {
+          templateChanged();
+        }
         const id = randomUUID();
         let number = 'HQ-' + id.slice(0, 18).toUpperCase();
         let version = 1;
         if (previousId) {
-          const source = db.prepare(`SELECT number FROM hq_versions
-            WHERE id = ? AND owner = ? AND issued IS NOT NULL`).get(previousId, owner);
+          const source = db.prepare(`SELECT v.number, v.template, v.owner_role,
+            COALESCE(v.template, json_extract(d.content, '$.type')) AS source_type
+            FROM hq_versions v JOIN hq_documents d ON d.contract = v.id
+            WHERE v.id = ? AND v.owner = ? AND v.issued IS NOT NULL`).get(previousId, owner);
           if (!source) notFound();
+          if ((type || source.template) && (source.source_type !== type || source.owner_role !== ownerRole)) {
+            templateChanged();
+          }
           number = source.number;
           version = db.prepare('SELECT MAX(version) + 1 AS next FROM hq_versions WHERE number = ?').get(number).next;
         }
         db.prepare(`INSERT INTO hq_versions
-          (id, owner, draft_id, previous_id, number, version, identity, fingerprint, require_face, identity_version)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, draftId, previousId,
-          number, version, JSON.stringify(identity), fingerprint, Number(requireFace), identityVersion);
+          (id, owner, draft_id, previous_id, number, version, identity, fingerprint,
+           require_face, identity_version, template, owner_role)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, owner, draftId, previousId,
+          number, version, JSON.stringify(identity), fingerprint, Number(requireFace), identityVersion, type, ownerRole);
       }
       return draftInfo(draftRow(owner, draftId));
     });
@@ -196,7 +222,7 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
       const row = editable(owner, body.draftId);
       checkIdentityVersion(row, body);
       requireA(row);
-      const content = validateContent(body.content);
+      const content = validateContent(body.content, row.template, row.owner_role);
       validateImages(content.images);
       db.prepare(`INSERT INTO hq_documents VALUES (?, ?)
         ON CONFLICT(contract) DO UPDATE SET content = excluded.content`).run(row.id, JSON.stringify(content));
@@ -210,12 +236,14 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
 
   function present(row, role, summary = false) {
     const result = row.submission && JSON.parse(row.submission);
-    const content = summary ? { title: row.title }
+    const content = summary ? { title: row.title, ...(row.template && { type: row.template }),
+      ...(row.owner_role && { ownerRole: row.owner_role }) }
       : JSON.parse(db.prepare('SELECT content FROM hq_documents WHERE contract = ?').get(row.id).content);
-    const current = status(result, row.expires, now());
+    const current = row.template === 'receipt' ? 'issued' : status(result, row.expires, now());
     return {
       id: row.id, number: row.number, version: row.version, role, content, legacy: false,
-      createdAt: iso(row.issued), expiresAt: iso(row.expires), requireFace: Boolean(row.require_face),
+      createdAt: iso(row.issued), expiresAt: row.expires == null ? null : iso(row.expires),
+      requireFace: Boolean(row.require_face),
       faceMode: provider.mode, status: current,
       ...(role === 'owner' && !summary && current === 'pending' && { token: row.token }),
       partyA: {
@@ -230,6 +258,39 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
     };
   }
 
+  // 文书草稿没有邀请、签名或签发版本，仅允许原创建者打开完整内容继续编辑。
+  function complaintView(row) {
+    const summary = row.content == null;
+    const content = summary ? { type: 'complaint', title: row.title } : JSON.parse(row.content);
+    return {
+      id: row.id, number: 'WS-' + row.id.slice(0, 18).toUpperCase(), version: 1,
+      role: 'owner', status: 'draft', createdAt: iso(row.updated), requireFace: false, legacy: false,
+      content, partyA: { name: summary ? row.name : content.name }, partyB: null,
+      ...(!summary && { draftId: row.draft_id, revision: row.revision }),
+    };
+  }
+
+  function saveComplaint(owner, body) {
+    validateComplaint(body);
+    validateImages(body.content.images);
+    const { draftId, revision } = body;
+    const content = JSON.stringify(body.content);
+    return atomic(() => {
+      if (draftRow(owner, draftId)) templateChanged();
+      const old = db.prepare('SELECT * FROM hq_complaints WHERE owner = ? AND draft_id = ?').get(owner, draftId);
+      // 同一次保存回执丢失可原样重试。另一标签页的旧稿不能覆盖新稿。
+      if (old?.revision === revision + 1 && old.content === content) return complaintView(old);
+      if (revision !== (old?.revision ?? 0)) {
+        throw new ApiError(409, 'DRAFT_CHANGED', '文书草稿已在其他页面更新，请保留本页修改，再从我的合同重新打开核对。');
+      }
+      const row = db.prepare(`INSERT INTO hq_complaints(id, owner, draft_id, revision, updated, content)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(owner, draft_id) DO UPDATE SET
+        revision = excluded.revision, updated = excluded.updated, content = excluded.content RETURNING *`)
+        .get(old?.id ?? randomUUID(), owner, draftId, revision + 1, now(), content);
+      return complaintView(row);
+    });
+  }
+
   function list(actor, legacyOwner) {
     const rows = db.prepare(issued + ' AND (v.owner = ? OR c.signer = ?)').all(actor, actor);
     const result = [];
@@ -237,6 +298,9 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
       if (row.owner === actor) result.push(present(row, 'owner', true));
       if (row.signer === actor) result.push(present(row, 'signer', true));
     }
+    const drafts = db.prepare(`SELECT id, updated, json_extract(content, '$.title') AS title,
+      json_extract(content, '$.name') AS name FROM hq_complaints WHERE owner = ?`).all(actor);
+    for (const row of drafts) result.push(complaintView(row));
     if (legacy && legacyOwner) {
       for (const row of db.prepare(oldQuery + ' WHERE c.owner = ?').all(legacyOwner)) {
         result.push(legacyContract(row, now(), 'owner'));
@@ -249,6 +313,8 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
   function detail(actor, legacyOwner, id) {
     const row = db.prepare(issued + ' AND v.id = ? AND (v.owner = ? OR c.signer = ?)').get(id, actor, actor);
     if (row) return present(row, row.owner === actor ? 'owner' : 'signer');
+    const draft = db.prepare('SELECT * FROM hq_complaints WHERE owner = ? AND id = ?').get(actor, id);
+    if (draft) return complaintView(draft);
     if (legacy && legacyOwner) {
       const old = db.prepare(oldQuery + ' WHERE c.id = ? AND c.owner = ?').get(id, legacyOwner);
       if (old) return legacyContract(old, now(), 'owner');
@@ -293,8 +359,10 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
         throw new ApiError(409, 'PREVIEW_REQUIRED', '请重新核对最新合同全文后再签字。');
       }
       const time = now();
+      const receipt = row.template === 'receipt';
       db.prepare(`UPDATE hq_versions SET token = ?, issued = ?, expires = ?, signature = ?
-        WHERE id = ?`).run(newToken(), time, time + linkTtlSeconds * 1000, signature, row.id);
+        WHERE id = ?`).run(receipt ? null : newToken(), time,
+        receipt ? null : time + linkTtlSeconds * 1000, signature, row.id);
       return detail(owner, null, row.id);
     });
   }
@@ -365,5 +433,6 @@ export function openStore({ dbPath, now, linkTtlSeconds, provider }) {
     });
   }
 
-  return { close: () => db.close(), list, detail, draft, verifyA, preview, resolveIssue, issue, read, prepare, finish };
+  return { close: () => db.close(), list, detail, draft, saveComplaint, verifyA, preview,
+    resolveIssue, issue, read, prepare, finish };
 }

@@ -2,6 +2,7 @@ import { $, api, bind, busy, faceControl, icon, sampleIdentity, screen,
   time, unavailable, validate, watchIdentity } from './ui.js';
 import { paper, bindInk, inkBox, jump, renderInk } from './paper.js';
 import { result } from './archive.js';
+import { roles } from './templates.js';
 
 export async function openContract(token) {
   if (!/^[\w-]{43}$/.test(token)) return unavailable('签署链接无效，请向甲方索取完整链接。');
@@ -9,11 +10,12 @@ export async function openContract(token) {
   try { c = await api('sign', null, token); }
   catch (error) { return unavailable(error.message); }
   if (c.status === 'signed' || c.legacy) return result(c);
+  const [initiator, signer] = roles(c.content);
   const identity = {};
   let signature;
 
   function read() {
-    screen('阅读合同','请先阅读甲方签字、合同正文及全部附件。',
+    screen('阅读合同',`您是${signer}，请先阅读${initiator}签字、合同正文及全部附件。`,
       `<div class="reading">${paper(c)}
         <p class="hint">邀请有效至 ${time(c.expiresAt)} · 仅用虚构资料演示</p>
         <div id="decision" class="actions"><button id="accept" class="primary">确认无误，填写信息 ${icon('arrow')}</button></div>
@@ -23,7 +25,7 @@ export async function openContract(token) {
   }
 
   function fill() {
-    screen('填写乙方信息','请在合同中填写本人三项资料，仅使用虚构信息。',
+    screen('填写' + signer + '信息','请在合同中填写本人三项资料，仅使用虚构信息。',
       `<div class="reading">${paper({ ...c, partyB:identity },true)}
         <div class="actions"><button id="back">查看原文</button>
           <button class="primary" id="review">核对信息 ${icon('arrow')}</button></div>
@@ -45,7 +47,7 @@ export async function openContract(token) {
     const current = { ...c, partyB:identity };
     screen('核对并签字',c.requireFace ? '请先手写签字，再完成人脸核验（模拟）。' : '请核对全文及个人信息，再手写签字。',
       `<div class="reading">${paper(current)}
-        <section class="card panel" id="signArea"><div class="row"><h2>乙方签字</h2>${jump('.document','查看原文')}</div>
+        <section class="card panel" id="signArea"><div class="row"><h2>${signer}签字</h2>${jump('.document','查看原文')}</div>
           <div id="step"></div></section>
         <div class="actions"><button id="back">返回修改</button>
           <button id="submit" class="primary" disabled>确认签署</button></div>
@@ -55,7 +57,7 @@ export async function openContract(token) {
     const button = $('#submit');
     function update() {
       $('#warning').hidden = true;
-      $('#step').innerHTML = inkBox(signature) + (c.requireFace && signature ? faceControl('乙方人脸核验') : '');
+      $('#step').innerHTML = inkBox(signature) + (c.requireFace && signature ? faceControl(signer + '人脸核验') : '');
       bindInk(signature, strokes => {
         signature = strokes;
         update();

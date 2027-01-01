@@ -35,10 +35,10 @@ async function fillLatest(owner, face) {
   expect(await owner.locator('#requireFace').isChecked()).toBe(face);
   await owner.locator('#start').click();
   if (face) await verify(owner);
+  else await expect(owner.locator('#identityStatus')).toContainText('已保存');
 }
 
 async function lease(owner) {
-  await owner.locator('#lease').click();
   await owner.locator('#example').click();
   await owner.locator('#period').click();
   await owner.locator('[data-period=quarter]').click();
@@ -78,6 +78,7 @@ async function checkSigned({ owner, signer, app }, face) {
 }
 
 test('FIX-03 正常首次填写，甲乙双方从预览到重启后六处资料一致', async ({ owner, signer, app }) => {
+  await owner.locator('#lease').click();
   await fillLatest(owner, false);
   await lease(owner);
   await checkParty(owner, '电脑起草实时预览', false);
@@ -103,6 +104,7 @@ for (const mobile of [false, true]) {
           await route.fulfill({ response });
           result.resolve([response.status(), (await response.json()).code]);
         }, { times: 1 });
+        await owner.locator('#lease').click();
         await owner.locator('#sample').click();
         await owner.locator('#name').fill(oldName);
         await owner.locator('#start').click();
@@ -148,6 +150,7 @@ test.describe('手机双核验', () => {
   test.use({ mobile: true });
 
   test('FIX-03 手写后更正甲方资料，重新核验及签字，租约内容和附件不丢失', async ({ owner, signer, app }) => {
+    await owner.locator('#lease').click();
     await owner.locator('#sample').click();
     await owner.locator('#name').fill(oldName);
     await owner.locator('#requireFace').check();
@@ -158,7 +161,7 @@ test.describe('手机双核验', () => {
     await expect(owner.locator('.document .party').first()).toContainText(oldName);
     await toSign(owner, { rotate: true });
     await expect(owner.locator('#ink')).toBeVisible();
-    for (let step = 0; step < 3; step++) await owner.locator('#back').click();
+    for (let step = 0; step < 2; step++) await owner.locator('#back').click();
 
     await fillLatest(owner, true);
     await expect(owner.locator('#terms')).toHaveValue(terms);

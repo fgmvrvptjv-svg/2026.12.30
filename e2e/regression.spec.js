@@ -63,8 +63,10 @@ async function invalidIds(page, button) {
 }
 
 test('R02 和 R06 中文多行、备注、金额和双方证件无静默截断，结束日优先必填', async ({ owner, signer }) => {
+  await owner.locator('#general').click();
   await invalidIds(owner, '#start');
   await owner.locator('#start').click();
+  await expect(owner.locator('#identityStatus')).toContainText('已保存');
   await owner.locator('#example').click();
   await invalid(owner, '#endDate', '', '#preview', /请填写结束日期/);
   await invalid(owner, '#endDate', '2000-01-01', '#preview', /早于/);

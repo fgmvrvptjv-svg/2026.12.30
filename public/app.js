@@ -3,6 +3,20 @@ import { start } from './owner.js';
 import { openContract } from './sign.js';
 import { library, detail } from './archive.js';
 
+// 软键盘可能只缩小可视视口。仅在当前控件超出可见范围时调整滚动位置。
+function keepInputVisible() {
+  const input = document.activeElement;
+  if (!input?.matches('.edit input:not([type=checkbox]), .edit textarea, .insert input')) return;
+  const top = window.visualViewport?.offsetTop || 0;
+  const height = window.visualViewport?.height || innerHeight;
+  const rect = input.getBoundingClientRect();
+  if (rect.height <= height - 16 && (rect.top < top + 8 || rect.bottom > top + height - 8)) {
+    window.scrollBy(0, (rect.top + rect.bottom - height) / 2 - top);
+  }
+}
+window.addEventListener('resize', keepInputVisible);
+window.visualViewport?.addEventListener('resize', keepInputVisible);
+
 function route() {
   const hash = location.hash;
   const records = hash === '#records' || hash.startsWith('#contract/');

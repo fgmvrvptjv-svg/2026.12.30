@@ -54,7 +54,7 @@ for (const drop of [false, true]) {
     try {
       await expect(await library(owner)).toHaveCount(1);
       await owner.locator('#new').click();
-      await expect(owner.locator('#start')).toBeVisible();
+      await expect(owner.locator('#general')).toBeVisible();
       await expect(owner.locator('[data-resume]')).toHaveCount(1);
       await expect(owner.locator('[data-check]')).toHaveCount(0);
       await owner.locator('#continue').click();
@@ -97,7 +97,7 @@ test('A04 请求未到达服务端时可查询并恢复笔迹，真正未发草�
   await owner.locator('#issue').click();
   await expect(owner.locator('#warning')).toBeVisible();
   await owner.locator('#new').click();
-  await expect(owner.locator('#start')).toBeVisible();
+  await expect(owner.locator('#general')).toBeVisible();
   await expect(owner.locator('[data-resume]')).toHaveCount(0);
   await owner.getByRole('button', { name:/查询签发结果/ }).click();
   await ink(owner.locator('#ink'));
@@ -127,7 +127,7 @@ test('A04 未访问合同库直接核对签发结果，迟回执不覆盖原件�
   const original = await committed.promise;
   try {
     await owner.locator('#new').click();
-    await expect(owner.locator('#start')).toBeVisible();
+    await expect(owner.locator('#general')).toBeVisible();
     await expect(owner.locator('[data-resume]')).toHaveCount(0);
     await owner.getByRole('button', { name:/查询签发结果/ }).click();
     expect(await linkFrom(owner) === original.url).toBe(true);

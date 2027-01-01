@@ -78,6 +78,7 @@ async function api(req, res, path, store, aiMode, lanHost) {
   const body = await readJson(req);
   switch (path) {
     case '/api/draft': return send(store.draft(actor, body, { allowLegacyEdit: false }));
+    case '/api/complaint': return send(store.saveComplaint(actor, body));
     case '/api/verify': return send(store.verifyA(actor, body));
     case '/api/preview': return send(store.preview(actor, body));
     case '/api/issue/resolve': return send(store.resolveIssue(actor, body));
